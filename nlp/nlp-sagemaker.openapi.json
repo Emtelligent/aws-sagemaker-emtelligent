@@ -1,0 +1,720 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "emtelligent NLP API on Amazon SageMaker",
+  "version": "2026.12.04-1",
+  "description": "The serving contract of the **emtelligent NLP API** model packages on Amazon SageMaker:\nwhat the model container accepts and answers.\n\n## Which listing you deployed matters first\n\nThere are three listings, the same API with different features. **A request naming a\nfeature outside your listing is refused with HTTP 403, and the message names the\nfeature** (for example, `entity-experiencer` on Core or Extended). Check which listing\nyour endpoint runs before writing against the features below:\n\n| Features | Core | Extended | Clinical context |\n| --- | :-: | :-: | :-: |\n| `snomed-ontology`, `rxnorm-ontology`, `snomedicd10cm-ontology`, `entity-polarity`, `entity-uncertainty`, `entity-question-status`, `entity-guidance`, `entity-known-ambiguity`, `followup-relations`, `medication-relations`, `reportedevent-relations`, `text` | ✓ | ✓ | ✓ |\n| `entity-concept-link-confidence`, `entity-measurement-unit`, `experiencer-relations`, `measurement-relations`, `imagelink-relations`, `qualifier-relations`, `temporality-relations`, `anatomicsite-relations` |  | ✓ | ✓ |\n| `entity-experiencer`, `entity-factuality`, `entity-contextual-validity`, `document-infer-structure` |  |  | ✓ |\n\nEach listing includes the one before it. On SageMaker the ontologies are\n`snomed-ontology` (SNOMED CT), `rxnorm-ontology` (RxNorm) and `snomedicd10cm-ontology`\n(ICD-10-CM through SNOMED CT's map); any other ontology feature is refused with 403\ntoo. Without a `features` setting, the product's default features apply; if you name\nfeatures, include at least one ontology feature, or there is no output.\n\n## How each part is sent\n\nYou do not call these paths over HTTP: you call SageMaker (`InvokeEndpointAsync`,\n`InvokeEndpoint` or a batch transform job, from boto3, the AWS CLI or an SDK), and\nSageMaker passes the request to the container.\n\n| In this reference | Asynchronous `InvokeEndpointAsync` | Real-time `InvokeEndpoint` | Batch transform |\n| --- | --- | --- | --- |\n| the request body | the S3 object at `InputLocation` | `Body` | the S3 objects under `TransformInput`'s `S3Uri` |\n| the request content type | `ContentType` | `ContentType` | `TransformInput.ContentType` |\n| the `X-Amzn-SageMaker-Custom-Attributes` header | `CustomAttributes` | `CustomAttributes` | **not available**: batch transform cannot send it |\n| the 200 response body | the S3 object at the returned `OutputLocation` | the response's `Body` | `<input name>.out` under `S3OutputPath` |\n\n**Options by call type.** The options are `features` and `format` (default\n`emtellipro-json-2`).\n\n- **Asynchronous and real-time:** in the custom attributes,\n  `features=snomed-ontology,entity-polarity;format=...`.\n- **Batch transform:** in a JSON body, `{\"features\": \"...\", \"format\": \"...\",\n  \"documents\": [...]}`. Or send one document per line (JSON Lines, with `SplitType=Line`\n  and `AssembleWith=Line`) for one result per line: these use the default features.\n  On GPU instances, set `TransformAmiVersion` to `al2-ami-sagemaker-batch-gpu-535`.\n- When both are present, the custom attributes win over the body.\n\nUse asynchronous endpoints for anything but short documents: real-time endpoints\nallow 60 seconds a request; asynchronous requests and batch transform up to 60 minutes.\n\n```python\nimport boto3\n\nruntime = boto3.client(\"sagemaker-runtime\")\nresponse = runtime.invoke_endpoint_async(\n    EndpointName=\"my-nlp-endpoint\",\n    InputLocation=\"s3://my-bucket/in/documents.json\",\n    ContentType=\"application/json\",\n    CustomAttributes=\"features=snomed-ontology,entity-polarity\",\n)\nprint(response[\"OutputLocation\"])   # the result appears here\n```\n\nThe result is the NLP API's [JSON result format](https://docs.emtelligent.com/nlp/reference/result-format).\n"
+ },
+ "paths": {
+  "/ping": {
+   "get": {
+    "operationId": "ping",
+    "summary": "Health check (SageMaker's)",
+    "description": "SageMaker calls this to decide whether the endpoint is in service.",
+    "responses": {
+     "200": {
+      "description": "Ready.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        },
+        "example": {}
+       }
+      }
+     },
+     "503": {
+      "description": "Still starting: the models are loading.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "starting or unhealthy"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/execution-parameters": {
+   "get": {
+    "operationId": "executionParameters",
+    "summary": "Batch transform settings",
+    "description": "Batch transform asks this before a job: one document per request, as many at once as the container has workers, up to 100 MB each.",
+    "responses": {
+     "200": {
+      "description": "The settings.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ExecutionParameters"
+        },
+        "example": {
+         "MaxConcurrentTransforms": 8,
+         "BatchStrategy": "SINGLE_RECORD",
+         "MaxPayloadInMB": 100
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/invocations": {
+   "post": {
+    "operationId": "invocations",
+    "summary": "Analyse documents",
+    "description": "Send documents and get the NLP API's result for them.",
+    "parameters": [
+     {
+      "name": "X-Amzn-SageMaker-Custom-Attributes",
+      "in": "header",
+      "required": false,
+      "description": "Options as `key=value` pairs separated by `;` (in boto3, `CustomAttributes`; not available in batch transform): `features`, a comma-separated list of features (see the `Feature` schema; a feature outside your listing is refused with 403), and `format` (default `emtellipro-json-2`).",
+      "schema": {
+       "type": "string"
+      },
+      "examples": {
+       "features": {
+        "value": "features=snomed-ontology,entity-polarity"
+       }
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "oneOf": [
+         {
+          "type": "array",
+          "items": {
+           "$ref": "#/components/schemas/Document"
+          },
+          "description": "A list of documents."
+         },
+         {
+          "$ref": "#/components/schemas/Envelope"
+         },
+         {
+          "$ref": "#/components/schemas/Document"
+         }
+        ]
+       },
+       "description": "A list of documents, the envelope with options, one document, or JSON Lines (one document per line, for batch transform)."
+      },
+      "text/plain": {
+       "schema": {
+        "type": "string"
+       },
+       "description": "One document."
+      },
+      "application/pdf": {
+       "schema": {
+        "type": "string",
+        "format": "binary"
+       },
+       "description": "One document."
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The result.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Result"
+        },
+        "example": {
+         "format": "emtellipro-json-2",
+         "version": "2.37.0",
+         "engine-version": "auto-processor-19.28.2",
+         "documents": [
+          {
+           "id": "example-1",
+           "attributes": {
+            "category": {
+             "value": "Radiology",
+             "method": "manual"
+            },
+            "subcategory": {
+             "value": "CT",
+             "method": "manual"
+            }
+           },
+           "processing_status": "success",
+           "ontology_versions": {
+            "snomed": {
+             "release_version": "2026-09-01",
+             "release_type": "snapshot",
+             "packaging_date": "2026-10-23",
+             "language": "en_us"
+            }
+           },
+           "entities": {
+            "found": [
+             {
+              "label": "E0",
+              "spans": [
+               {
+                "start": 15,
+                "end": 20
+               }
+              ],
+              "section_name": "IMPRESSION",
+              "attributes": {
+               "heading_status": "outside_heading",
+               "polarity": "negated"
+              },
+              "concept_links": [
+               "Csnomed0"
+              ],
+              "locations": [
+               "S2",
+               "SEC-1"
+              ],
+              "entity_type": {
+               "snomed": "qualifier value",
+               "umls": "Temporal Concept"
+              }
+             },
+             {
+              "label": "E1",
+              "spans": [
+               {
+                "start": 21,
+                "end": 44
+               }
+              ],
+              "section_name": "IMPRESSION",
+              "attributes": {
+               "heading_status": "outside_heading",
+               "polarity": "negated"
+              },
+              "concept_links": [
+               "Csnomed1"
+              ],
+              "locations": [
+               "S2",
+               "SEC-1"
+              ],
+              "entity_type": {
+               "snomed": "disorder",
+               "umls": "Pathologic Function"
+              }
+             },
+             {
+              "label": "E2",
+              "spans": [
+               {
+                "start": 46,
+                "end": 51
+               }
+              ],
+              "section_name": "IMPRESSION",
+              "attributes": {
+               "heading_status": "outside_heading",
+               "polarity": "asserted"
+              },
+              "concept_links": [
+               "Csnomed2"
+              ],
+              "locations": [
+               "S3",
+               "SEC-1"
+              ],
+              "entity_type": {
+               "snomed": "qualifier value",
+               "umls": "Quantitative Concept"
+              }
+             },
+             {
+              "label": "E3",
+              "spans": [
+               {
+                "start": 52,
+                "end": 59
+               }
+              ],
+              "section_name": "IMPRESSION",
+              "attributes": {
+               "heading_status": "outside_heading",
+               "polarity": "asserted"
+              },
+              "concept_links": [
+               "Csnomed3"
+              ],
+              "locations": [
+               "S3",
+               "SEC-1"
+              ],
+              "entity_type": {
+               "snomed": "qualifier value",
+               "umls": "Temporal Concept"
+              }
+             },
+             {
+              "label": "E4",
+              "spans": [
+               {
+                "start": 60,
+                "end": 75
+               }
+              ],
+              "section_name": "IMPRESSION",
+              "attributes": {
+               "heading_status": "outside_heading",
+               "polarity": "asserted"
+              },
+              "concept_links": [
+               "Csnomed4"
+              ],
+              "locations": [
+               "S3",
+               "SEC-1"
+              ],
+              "entity_type": {
+               "snomed": "disorder",
+               "umls": "Disease or Syndrome"
+              }
+             },
+             {
+              "label": "E5",
+              "spans": [
+               {
+                "start": 83,
+                "end": 101
+               }
+              ],
+              "section_name": "IMPRESSION",
+              "attributes": {
+               "heading_status": "outside_heading",
+               "polarity": "asserted"
+              },
+              "concept_links": [
+               "Csnomed5"
+              ],
+              "locations": [
+               "S3",
+               "SEC-1"
+              ],
+              "entity_type": {
+               "snomed": "body structure",
+               "umls": "Body Part, Organ, or Organ Component"
+              }
+             },
+             {
+              "label": "E6",
+              "spans": [
+               {
+                "start": 107,
+                "end": 114
+               }
+              ],
+              "section_name": "IMPRESSION",
+              "attributes": {
+               "heading_status": "outside_heading",
+               "polarity": "asserted"
+              },
+              "concept_links": [
+               "Csnomed6"
+              ],
+              "locations": [
+               "S4",
+               "SEC-1"
+              ],
+              "entity_type": {
+               "snomed": "person",
+               "umls": "Patient or Disabled Group"
+              }
+             },
+             {
+              "label": "E7",
+              "spans": [
+               {
+                "start": 115,
+                "end": 130
+               }
+              ],
+              "section_name": "IMPRESSION",
+              "attributes": {
+               "heading_status": "outside_heading",
+               "polarity": "asserted"
+              },
+              "concept_links": [
+               "Csnomed7"
+              ],
+              "locations": [
+               "S4",
+               "SEC-1"
+              ],
+              "entity_type": {
+               "snomed": "situation",
+               "umls": "Finding"
+              }
+             }
+            ],
+            "assumed": []
+           },
+           "concepts": {
+            "snomed": [
+             {
+              "label": "Csnomed0",
+              "concept_id": "272118002",
+              "description": "Acuteness (qualifier value)"
+             },
+             {
+              "label": "Csnomed1",
+              "concept_id": "1386000",
+              "description": "Intracranial hemorrhage (disorder)"
+             },
+             {
+              "label": "Csnomed2",
+              "concept_id": "255507004",
+              "description": "Small (qualifier value)"
+             },
+             {
+              "label": "Csnomed3",
+              "concept_id": "90734009",
+              "description": "Chronic (qualifier value)"
+             },
+             {
+              "label": "Csnomed4",
+              "concept_id": "230698000",
+              "description": "Lacunar infarction (disorder)"
+             },
+             {
+              "label": "Csnomed5",
+              "concept_id": "110683006",
+              "description": "Structure of left basal nucleus (body structure)"
+             },
+             {
+              "label": "Csnomed6",
+              "concept_id": "116154003",
+              "description": "Patient (person)"
+             },
+             {
+              "label": "Csnomed7",
+              "concept_id": "162298006",
+              "description": "No headache (situation)"
+             }
+            ]
+           },
+           "relations": {},
+           "locations": {
+            "sections": [
+             {
+              "label": "SEC-1",
+              "spans": [
+               {
+                "start": 0,
+                "end": 131
+               }
+              ],
+              "name": "IMPRESSION",
+              "level": 0,
+              "parent": null,
+              "heading": "H0"
+             }
+            ],
+            "sentences": [
+             {
+              "label": "S2",
+              "spans": [
+               {
+                "start": 0,
+                "end": 45
+               }
+              ],
+              "sections": [
+               "SEC-1"
+              ]
+             },
+             {
+              "label": "S3",
+              "spans": [
+               {
+                "start": 46,
+                "end": 102
+               }
+              ],
+              "sections": [
+               "SEC-1"
+              ]
+             },
+             {
+              "label": "S4",
+              "spans": [
+               {
+                "start": 103,
+                "end": 131
+               }
+              ],
+              "sections": [
+               "SEC-1"
+              ]
+             }
+            ],
+            "headings": [
+             {
+              "label": "H0",
+              "spans": [
+               {
+                "start": 0,
+                "end": 10
+               }
+              ],
+              "section": "SEC-1"
+             }
+            ]
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The body could not be read as the content type given.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "A feature that does not exist, or **is not part of this listing**: the message names it.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "submit returned HTTP 403: 403 The following features were requested but are disallowed for this user or installation: entity-experiencer"
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "The request is too large.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "415": {
+      "description": "Not `application/json`, `text/plain` or `application/pdf`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "unsupported Content-Type 'image/png'; use one of application/json, application/pdf, text/plain"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "The documents were processed but the task failed.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "502": {
+      "description": "An internal error; retry, and contact support if it persists.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "The NLP API inside the endpoint is not reachable; retry.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "504": {
+      "description": "Processing did not finish within the request time limit (59 minutes by default); split the request.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "Document": {
+    "type": "object",
+    "required": [
+     "text"
+    ],
+    "description": "One document: see the NLP API's JSON input format.",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "text": {
+      "type": "string"
+     },
+     "category": {
+      "type": "string",
+      "description": "e.g. `radiology`"
+     },
+     "subcategory": {
+      "type": "string",
+      "description": "e.g. `ct`"
+     }
+    },
+    "additionalProperties": true
+   },
+   "Envelope": {
+    "type": "object",
+    "required": [
+     "documents"
+    ],
+    "description": "Documents with their options in the body (for batch transform).",
+    "properties": {
+     "features": {
+      "oneOf": [
+       {
+        "type": "string",
+        "description": "comma-separated"
+       },
+       {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "enum": [
+          "snomed-ontology",
+          "rxnorm-ontology",
+          "snomedicd10cm-ontology",
+          "entity-polarity",
+          "entity-uncertainty",
+          "entity-question-status",
+          "entity-guidance",
+          "entity-known-ambiguity",
+          "followup-relations",
+          "medication-relations",
+          "reportedevent-relations",
+          "text",
+          "entity-concept-link-confidence",
+          "entity-measurement-unit",
+          "experiencer-relations",
+          "measurement-relations",
+          "imagelink-relations",
+          "qualifier-relations",
+          "temporality-relations",
+          "anatomicsite-relations",
+          "entity-experiencer",
+          "entity-factuality",
+          "entity-contextual-validity",
+          "document-infer-structure"
+         ]
+        }
+       }
+      ]
+     },
+     "format": {
+      "type": "string",
+      "default": "emtellipro-json-2"
+     },
+     "documents": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Document"
+      }
+     }
+    }
+   },
+   "Feature": {
+    "type": "string",
+    "enum": [
+     "snomed-ontology",
+     "rxnorm-ontology",
+     "snomedicd10cm-ontology",
+     "entity-polarity",
+     "entity-uncertainty",
+     "entity-question-status",
+     "entity-guidance",
+     "entity-known-ambiguity",
+     "followup-relations",
+     "medication-relations",
+     "reportedevent-relations",
+     "text",
+     "entity-concept-link-confidence",
+     "entity-measurement-unit",
+     "experiencer-relations",
+     "measurement-relations",
+     "imagelink-relations",
+     "qualifier-relations",
+     "temporality-relations",
+     "anatomicsite-relations",
+     "entity-experiencer",
+     "entity-factuality",
+     "entity-contextual-validity",
+     "document-infer-structure"
+    ],
+    "description": "A processing feature; which ones a listing allows is in this reference's description."
+   },
+   "Result": {
+    "type": "object",
+    "additionalProperties": true,
+    "description": "The NLP API's JSON result format (`emtellipro-json-2`)."
+   },
+   "Error": {
+    "type": "object",
+    "required": [
+     "error"
+    ],
+    "properties": {
+     "error": {
+      "type": "string",
+      "description": "What went wrong."
+     }
+    }
+   },
+   "ExecutionParameters": {
+    "type": "object",
+    "properties": {
+     "MaxConcurrentTransforms": {
+      "type": "integer"
+     },
+     "BatchStrategy": {
+      "type": "string"
+     },
+     "MaxPayloadInMB": {
+      "type": "integer"
+     }
+    }
+   }
+  }
+ }
+}
