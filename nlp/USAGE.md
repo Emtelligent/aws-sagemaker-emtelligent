@@ -14,11 +14,13 @@ Full documentation of the processing features and the result format is at
 [docs.emtelligent.com](https://docs.emtelligent.com/nlp/overview). This guide
 covers what is specific to running it on SageMaker.
 
-Two files come with this guide: `getting-started.ipynb`, a Jupyter notebook
+Three files come with this guide: `getting-started.ipynb`, a Jupyter notebook
 that deploys the API and sends it documents through a real-time endpoint, an
-asynchronous endpoint and a batch transform job; and
+asynchronous endpoint and a batch transform job;
 `nlp-sagemaker.openapi.json`, the formal description of the requests the
-endpoint accepts and the responses it returns (OpenAPI 3.1).
+endpoint accepts and the responses it returns (OpenAPI 3.1); and `FAQ.txt`,
+answers about the model's inputs and outputs, with sample requests and
+results.
 
 ## Three listings
 
@@ -199,7 +201,7 @@ again with another type, or list several types in `InstancePools` (see
 ### 2. Send documents
 
 Put the documents in a JSON file, giving each one's category and
-subcategory where you know them (see "Document category"):
+subcategory (see "Document category"):
 
 ```bash
 cat > documents.json <<'EOF'
@@ -326,13 +328,39 @@ until you do.
 | Content type | Body |
 |---|---|
 | `application/json` | a list of documents, `[{"id": "...", "text": "..."}]` — see [JSON input format](https://docs.emtelligent.com/nlp/reference/input-format) |
-| `text/plain` | one document |
+| `text/plain` | one document, as UTF-8 text |
 | `application/pdf` | one document |
 
+`text/plain` and `application/pdf` requests are accepted on every listing,
+Core and Extended included. They carry only the document, so they cannot give
+a category or subcategory (see "Document category"). On Core and Extended,
+where these are required for accurate results, send documents whose type you
+know as `application/json` with their category and subcategory.
+
+Give each JSON document an `id` that is unique within the request: the result
+for each document carries its `id`, so you can match results to inputs. Use an
+identifier that is not itself patient information, such as a database key.
+
 Name the [processing features](https://docs.emtelligent.com/nlp/guides/submitting-documents)
-in the custom-attributes header. Without the header, the product's default
-features apply. If you do name features, include at least one ontology
+in the custom-attributes header. Without the header, your listing's default
+features apply (below). If you do name features, include at least one ontology
 feature (such as `snomed-ontology`) — otherwise there is no output.
+
+**Default features.** A request that names no features, and every JSON Lines
+batch job, gets these:
+
+| Default feature | Core | Extended | Clinical context |
+|---|:-:|:-:|:-:|
+| `snomed-ontology`, `rxnorm-ontology`, `snomedicd10cm-ontology` | ✓ | ✓ | ✓ |
+| `entity-polarity`, `entity-uncertainty` | ✓ | ✓ | ✓ |
+| `medication-relations` | ✓ | ✓ | ✓ |
+| `text` | ✓ | ✓ | ✓ |
+| `entity-measurement-unit` | | ✓ | ✓ |
+| `anatomicsite-relations`, `experiencer-relations`, `measurement-relations`, `qualifier-relations`, `temporality-relations` | | ✓ | ✓ |
+
+The language-model features of Clinical context (`entity-experiencer`,
+`entity-factuality`, `entity-contextual-validity`, `document-infer-structure`)
+are not defaults: name them to use them.
 
 **Ontologies.** On AWS the emtelligent NLP API links to three ontologies:
 `snomed-ontology` (SNOMED CT), `rxnorm-ontology` (RxNorm) and
@@ -377,11 +405,12 @@ On a real-time endpoint, send the documents in the request itself with
 
 ### Document category
 
-Each document may carry its `category` and `subcategory` (see
+Each document carries its `category` and `subcategory` (see
 [JSON input format](https://docs.emtelligent.com/nlp/reference/input-format)),
 for example `{"id": "1", "text": "...", "category": "radiology", "subcategory": "ct"}`.
-Set them for every document whose type you know: results are most accurate
-when the category and subcategory are correct.
+On Core and Extended they are **required for accurate results**. On Clinical
+context they are inferred if not available. `text/plain` and `application/pdf`
+requests, which have no fields, are accepted on every listing without them.
 
 | Category | Subcategories |
 |---|---|
@@ -402,12 +431,13 @@ Batch transform jobs have no custom-attributes header, so put the features in
 the body:
 
 ```json
-{"features": "snomed-ontology,entity-polarity", "documents": [{"id": "1", "text": "..."}]}
+{"features": "snomed-ontology,entity-polarity",
+ "documents": [{"id": "1", "category": "radiology", "subcategory": "ct", "text": "..."}]}
 ```
 
 Or give one document per line (JSON Lines) with `SplitType=Line` and
 `AssembleWith=Line`, for one result per line, in input order; these use the
-default features.
+default features. Each request in a batch job may take up to one hour.
 
 This example runs a Core job over every file under an S3 prefix. It uses a
 model created with `create-model` as in "Deploying", from your Core
@@ -453,6 +483,22 @@ The result is the [JSON result format](https://docs.emtelligent.com/nlp/referenc
 [Understanding the NLP API output](https://docs.emtelligent.com/nlp/guides/understanding-output)
 walks through it. "View the result" in the quick start shows how to get an
 overview of it with jq.
+
+The result holds one entry per input document, in `documents`. Each entry
+gives:
+
+| Field | What it holds |
+|---|---|
+| `id`, `processing_status` | the document's `id` as you sent it, and `success` or `error` |
+| `attributes` | the document's category and subcategory, each with `method`: `manual` if you gave it, `automatic` if detected |
+| `entities.found` | the medical terms found, each with its character spans in the text, its section, its attributes (such as polarity, and on Clinical context experiencer and factuality), its links to concepts, and its type |
+| `entities.assumed` | entities implied by context rather than written in the text (the patient or family), which relations refer to |
+| `concepts` | the linked concepts by ontology, each with its code (`concept_id`) and description |
+| `relations` | the relations requested, such as medications with their dosage, and follow-up recommendations |
+| `locations` | the document's sections, sentences and headings, which entities refer to |
+| `ontology_versions` | the release of each ontology used |
+
+Which attributes and relations appear depends on the features requested.
 
 An error's body is `{"error": "<message>"}`. On a real-time endpoint the AWS
 CLI reports it as a `ModelError` that gives the status and this message.

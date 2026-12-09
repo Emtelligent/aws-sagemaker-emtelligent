@@ -1,0 +1,664 @@
+Section: Define input and output parameters
+
+Model input details
+
+Q: Model input summary (limit 10,000 characters)
+
+A:
+The emtelligent NLP API takes clinical text (radiology reports, discharge summaries, clinic notes, pathology reports and other medical documents) and returns the medical terms it finds, linked to SNOMED CT, RxNorm and ICD-10-CM.
+
+Content types:
+
++------------------+------------------------------------------------------------+
+| Content type     | Request body                                               |
++------------------+------------------------------------------------------------+
+| application/json | a list of documents: [{"id": "...", "text": "..."}, ...]   |
+| text/plain       | one document, as UTF-8 text                                |
+| application/pdf  | one document, as a PDF file                                |
++------------------+------------------------------------------------------------+
+
+All three content types are accepted on every listing, Core and Extended included.
+
+JSON documents. Each document in the list has:
+- id: your identifier for the document, unique within the request. It is returned with the document's result, so you can match results to inputs. Use an identifier that is not itself patient information, such as a database key.
+- text: the document's text (required).
+- category and subcategory: the document type, for example "radiology" and "ct", or "clinical" and "discharge summary". On Core and Extended they are required for accurate results; on Clinical context they are inferred if not available. If you know only the category, give "generic" as the subcategory. See [JSON input format](https://docs.emtelligent.com/nlp/reference/input-format).
+
+text/plain and application/pdf requests are accepted on every listing, Core and Extended included. They carry only the document, so they cannot give a category or subcategory. On Core and Extended, where these are required for accurate results, send documents whose type you know as application/json with their category and subcategory.
+
+Category and subcategory values:
+
++------------------+------------------------------------------------------------+
+| category         | subcategory                                                |
++------------------+------------------------------------------------------------+
+| clinical         | admission note, ccd, consult request, discharge summary,   |
+|                  | er visit, history & physical, lab results, nutrition       |
+|                  | assessment, office visit, pre-op, soap note, generic       |
+| radiology        | cr, ct, mg, mr, nm, pt, rf, us, xa, generic                |
+| cardiology       | angiogram, ecg, echocardiogram, ep study, ett, holter,     |
+|                  | generic                                                    |
+| pathology        | cytopathology, dermatopathology, hematopathology,          |
+|                  | molecular pathology, surgical pathology, generic           |
+| surgical         | clinic note, operative note, generic                       |
+| gastroenterology | endoscopic ultrasound, endoscopy, ercp, ostomy exam,       |
+|                  | pouch exam, vce, generic                                   |
+| orthopedic       | consult note, generic                                      |
+| molecular        | generic                                                    |
++------------------+------------------------------------------------------------+
+
+Processing features. Name the features you want in the request's custom attributes (CustomAttributes in boto3, --custom-attributes in the AWS CLI), for example:
+
+    features=snomed-ontology,entity-polarity
+
+Without this setting, the default features of your listing apply (below). If you name features, include at least one ontology feature (snomed-ontology, rxnorm-ontology or snomedicd10cm-ontology), otherwise there is no output.
+
+Default features (used when a request names none):
+
++---------------------------------------------------------+------+----------+----------+
+| Default feature                                         | Core | Extended | Clinical |
+|                                                         |      |          | context  |
++---------------------------------------------------------+------+----------+----------+
+| snomed-ontology, rxnorm-ontology,                       | yes  | yes      | yes      |
+| snomedicd10cm-ontology                                  |      |          |          |
+| entity-polarity, entity-uncertainty                     | yes  | yes      | yes      |
+| medication-relations                                    | yes  | yes      | yes      |
+| text                                                    | yes  | yes      | yes      |
+| entity-measurement-unit                                 |      | yes      | yes      |
+| anatomicsite-relations, experiencer-relations,          |      | yes      | yes      |
+| measurement-relations, qualifier-relations,             |      |          |          |
+| temporality-relations                                   |      |          |          |
++---------------------------------------------------------+------+----------+----------+
+
+The language-model features of Clinical context (entity-experiencer, entity-factuality, entity-contextual-validity, document-infer-structure) are not defaults: name them to use them. Which features you can use depends on your listing (Core, Extended or Clinical context); a feature outside your listing is refused with HTTP 403. See [processing features](https://docs.emtelligent.com/nlp/guides/submitting-documents).
+
+How to send documents:
+- Real-time endpoint (InvokeEndpoint): the documents are the request body. Suits Core and Extended with short documents.
+- Asynchronous endpoint (InvokeEndpointAsync): upload the request body to S3 and pass its location. Recommended for production use and for Clinical context.
+- Batch transform: batch jobs cannot send custom attributes, so put the features in the JSON body, {"features": "snomed-ontology,entity-polarity", "documents": [...]}. Or give one document per line (JSON Lines) with SplitType=Line and AssembleWith=Line, for one result per line; these use the default features.
+
+The USAGE.md guide that comes with this listing gives complete AWS CLI commands for each, and getting-started.ipynb runs all three. nlp-sagemaker.openapi.json describes the requests and responses formally (OpenAPI 3.1).
+
+Q: Input limitations, optional (limit 1,000 characters)
+
+A:
+Real-time endpoint: at most 6 MB and 60 seconds per request (SageMaker limits). Asynchronous endpoint: up to 1 GB and one hour per request. Batch transform: one hour per request. Content types: application/json, text/plain (UTF-8) and application/pdf only; others are refused with HTTP 415. text/plain and PDF requests carry one document each. Document ids must be unique within a request. Category and subcategory are required for accurate results on Core and Extended, and inferred if not available on Clinical context; text/plain and PDF requests, which cannot give them, are accepted on every listing. Features outside your listing, and ontologies other than SNOMED CT, RxNorm and ICD-10-CM, are refused with HTTP 403. Batch transform jobs cannot send custom attributes: put features in the JSON body.
+
+Q: Real-time input data sample (Data sample format: URL or Text; limit 10,000 characters)
+
+A:
+For Content Type: text/plain (accepted on every listing; no category or subcategory is given):
+
+IMPRESSION: No acute intracranial hemorrhage. Small chronic lacunar infarct in the left basal ganglia. The patient denies headache.
+
+For Content Type: application/json:
+
+[
+  {
+    "id": "example-1",
+    "category": "radiology",
+    "subcategory": "ct",
+    "text": "IMPRESSION: No acute intracranial hemorrhage. Small chronic lacunar infarct in the left basal ganglia. The patient denies headache."
+  }
+]
+
+Custom attributes sent with both samples: features=snomed-ontology,entity-polarity
+
+Section: Input parameters and custom attributes
+
+Q: Input parameters, optional (up to 25 total)
+
+A:
+Input parameter 1:
+Name: ContentType
+Description: The request's content type: application/json for a list of documents, text/plain or application/pdf for one document.
+Constraints: one of application/json, text/plain, application/pdf; all three are accepted on every listing.
+Is it required? Yes
+
+Input parameter 2:
+Name: features (custom attribute)
+Description: The processing features to apply, comma separated, in the request's custom attributes: features=snomed-ontology,entity-polarity. Without it, the default features of your listing apply (see the input summary). See [processing features](https://docs.emtelligent.com/nlp/guides/submitting-documents).
+Constraints: Include at least one ontology feature (snomed-ontology, rxnorm-ontology, snomedicd10cm-ontology). Allowed features depend on the listing:
+
++---------------------------------------------------------+------+----------+----------+
+| features value                                          | Core | Extended | Clinical |
+|                                                         |      |          | context  |
++---------------------------------------------------------+------+----------+----------+
+| snomed-ontology, rxnorm-ontology,                       | yes  | yes      | yes      |
+| snomedicd10cm-ontology                                  |      |          |          |
+| entity-polarity, entity-uncertainty,                    | yes  | yes      | yes      |
+| entity-question-status, entity-guidance,                |      |          |          |
+| entity-known-ambiguity                                  |      |          |          |
+| followup-relations, medication-relations,               | yes  | yes      | yes      |
+| reportedevent-relations                                 |      |          |          |
+| text                                                    | yes  | yes      | yes      |
+| entity-concept-link-confidence, entity-measurement-unit |      | yes      | yes      |
+| experiencer-relations, measurement-relations,           |      | yes      | yes      |
+| imagelink-relations, qualifier-relations,               |      |          |          |
+| temporality-relations, anatomicsite-relations           |      |          |          |
+| entity-experiencer, entity-factuality,                  |      |          | yes      |
+| entity-contextual-validity, document-infer-structure    |      |          |          |
++---------------------------------------------------------+------+----------+----------+
+
+A feature outside the listing is refused with HTTP 403. Not available in batch transform (use the features field in the body instead).
+Is it required? No
+
+Input parameter 3:
+Name: format (custom attribute)
+Description: The result format, in the custom attributes: features=...;format=emtellipro-json-2.
+Constraints: emtellipro-json-2, the default.
+Is it required? No
+
+Input parameter 4:
+Name: id
+Description: Your identifier for the document, returned with its result. See [JSON input format](https://docs.emtelligent.com/nlp/reference/input-format).
+Constraints: string, unique within the request. Use an identifier that is not itself patient information, such as a database key.
+Is it required? Yes, for each document in application/json input
+
+Input parameter 5:
+Name: text
+Description: The document's text.
+Constraints: string. Requests are limited by size and time (see Input limitations).
+Is it required? Yes, for each document in application/json input
+
+Input parameter 6:
+Name: category
+Description: The document's category, for example radiology or clinical. Results are most accurate when it is given and correct.
+Constraints: one of clinical, radiology, cardiology, pathology, surgical, gastroenterology, orthopedic, molecular.
+Is it required? Required for accurate results on Core and Extended; inferred if not available on Clinical context. Not used with text/plain or application/pdf, which are accepted on every listing.
+
+Input parameter 7:
+Name: subcategory
+Description: The document's subcategory within its category, for example ct or discharge summary.
+Constraints: a subcategory of the category given (see the table in the input summary); generic if only the category is known.
+Is it required? Required for accurate results on Core and Extended; inferred if not available on Clinical context. Not used with text/plain or application/pdf, which are accepted on every listing.
+
+Input parameter 8:
+Name: documents (batch transform body)
+Description: For batch transform, which cannot send custom attributes: the list of documents, in a JSON body together with features and format: {"features": "snomed-ontology,entity-polarity", "documents": [{"id": "1", "category": "radiology", "subcategory": "ct", "text": "..."}]}.
+Constraints: a list of documents, each with id and text, and category and subcategory (required for accurate results on Core and Extended; inferred if not available on Clinical context).
+Is it required? Only for a batch transform body that also gives features or format
+
+Input parameter 9:
+Name: features (batch transform body)
+Description: The processing features for a batch transform request, in the JSON body beside documents.
+Constraints: comma-separated string or list of strings, with the same values and rules as the features custom attribute.
+Is it required? No
+
+Section: Model output details
+
+Q: Model output summary (limit 10,000 characters)
+
+A:
+The result is JSON (application/json) in the [JSON result format](https://docs.emtelligent.com/nlp/reference/result-format) (emtellipro-json-2). [Understanding the NLP API output](https://docs.emtelligent.com/nlp/guides/understanding-output) walks through it.
+
+The result holds one entry per input document, in "documents". Each document gives:
+- id: the identifier you sent, and processing_status: success or error.
+- attributes: the document's category and subcategory, with method manual (given by you) or automatic (detected).
+- entities.found: the medical terms found, each with its character spans in the text (start, end), the section it is in, its attributes (such as polarity asserted or negated, uncertainty, and, on Clinical context, experiencer and factuality), its links to concepts, and its entity type.
+- entities.assumed: entities implied by context rather than written in the text, such as the patient or family a relation refers to.
+- concepts: the linked concepts by ontology (snomed, rxnorm, and the ICD-10-CM codes from SNOMED CT's map), each with its code (concept_id) and description. The ICD-10-CM map gives every candidate code, so one term may carry several; choosing the final code is up to you.
+- relations: the relations requested, such as medications (with dosage), follow-up recommendations and, on Extended and Clinical context, anatomic sites, measurements, temporality and experiencers.
+- locations: the sections, sentences and headings of the document, which entities refer to.
+- ontology_versions: the release of each ontology used.
+
+Which attributes and relations appear depends on the features requested.
+
+Where the result is returned:
+
++-----------------------+--------------------------------------------------------+
+| Inference type        | Result                                                 |
++-----------------------+--------------------------------------------------------+
+| Real-time endpoint    | the response body                                      |
+| Asynchronous endpoint | the S3 object at the OutputLocation returned when the  |
+|                       | request is submitted                                   |
+| Batch transform       | <input file name>.out under the job's S3 output path;  |
+|                       | with JSON Lines input, one result line per input line, |
+|                       | in input order                                         |
++-----------------------+--------------------------------------------------------+
+
+Errors. An error's body is {"error": "<message>"}. On an asynchronous endpoint it appears at the request's FailureLocation instead of OutputLocation.
+
++--------+-------------------------------------------------------------------+
+| Status | Meaning                                                           |
++--------+-------------------------------------------------------------------+
+| 200    | the result                                                        |
+| 400    | the body could not be read as the content type given              |
+| 403    | a feature that does not exist or is not part of this listing (the |
+|        | message names it)                                                 |
+| 413    | the request is too large                                          |
+| 415    | unsupported content type                                          |
+| 422    | the documents were processed but the task failed                  |
+| 504    | processing did not finish within the request time limit           |
+| 502,   | an internal error; retry, and contact support if it persists      |
+| 503    |                                                                   |
++--------+-------------------------------------------------------------------+
+
+Q: Real-time output data sample (Data sample format: URL or Text; limit 10,000 characters)
+
+A:
+The result for the application/json input sample, with features=snomed-ontology,entity-polarity, from a Core endpoint:
+
+{
+ "format": "emtellipro-json-2",
+ "version": "2.37.0",
+ "engine-version": "auto-processor-19.28.2",
+ "documents": [
+  {
+   "id": "example-1",
+   "attributes": {
+    "category": {
+     "value": "Radiology",
+     "method": "manual"
+    },
+    "subcategory": {
+     "value": "CT",
+     "method": "manual"
+    }
+   },
+   "processing_status": "success",
+   "ontology_versions": {
+    "snomed": {
+     "release_version": "2026-09-01",
+     "release_type": "snapshot",
+     "packaging_date": "2026-10-23",
+     "language": "en_us"
+    }
+   },
+   "entities": {
+    "found": [
+     {
+      "label": "E0",
+      "spans": [
+       {
+        "start": 15,
+        "end": 20
+       }
+      ],
+      "section_name": "IMPRESSION",
+      "attributes": {
+       "heading_status": "outside_heading",
+       "polarity": "negated"
+      },
+      "concept_links": [
+       "Csnomed0"
+      ],
+      "locations": [
+       "S2",
+       "SEC-1"
+      ],
+      "entity_type": {
+       "snomed": "qualifier value",
+       "umls": "Temporal Concept"
+      }
+     },
+     {
+      "label": "E1",
+      "spans": [
+       {
+        "start": 21,
+        "end": 44
+       }
+      ],
+      "section_name": "IMPRESSION",
+      "attributes": {
+       "heading_status": "outside_heading",
+       "polarity": "negated"
+      },
+      "concept_links": [
+       "Csnomed1"
+      ],
+      "locations": [
+       "S2",
+       "SEC-1"
+      ],
+      "entity_type": {
+       "snomed": "disorder",
+       "umls": "Pathologic Function"
+      }
+     },
+     {
+      "label": "E2",
+      "spans": [
+       {
+        "start": 46,
+        "end": 51
+       }
+      ],
+      "section_name": "IMPRESSION",
+      "attributes": {
+       "heading_status": "outside_heading",
+       "polarity": "asserted"
+      },
+      "concept_links": [
+       "Csnomed2"
+      ],
+      "locations": [
+       "S3",
+       "SEC-1"
+      ],
+      "entity_type": {
+       "snomed": "qualifier value",
+       "umls": "Quantitative Concept"
+      }
+     },
+     {
+      "label": "E3",
+      "spans": [
+       {
+        "start": 52,
+        "end": 59
+       }
+      ],
+      "section_name": "IMPRESSION",
+      "attributes": {
+       "heading_status": "outside_heading",
+       "polarity": "asserted"
+      },
+      "concept_links": [
+       "Csnomed3"
+      ],
+      "locations": [
+       "S3",
+       "SEC-1"
+      ],
+      "entity_type": {
+       "snomed": "qualifier value",
+       "umls": "Temporal Concept"
+      }
+     },
+     {
+      "label": "E4",
+      "spans": [
+       {
+        "start": 60,
+        "end": 75
+       }
+      ],
+      "section_name": "IMPRESSION",
+      "attributes": {
+       "heading_status": "outside_heading",
+       "polarity": "asserted"
+      },
+      "concept_links": [
+       "Csnomed4"
+      ],
+      "locations": [
+       "S3",
+       "SEC-1"
+      ],
+      "entity_type": {
+       "snomed": "disorder",
+       "umls": "Disease or Syndrome"
+      }
+     },
+     {
+      "label": "E5",
+      "spans": [
+       {
+        "start": 83,
+        "end": 101
+       }
+      ],
+      "section_name": "IMPRESSION",
+      "attributes": {
+       "heading_status": "outside_heading",
+       "polarity": "asserted"
+      },
+      "concept_links": [
+       "Csnomed5"
+      ],
+      "locations": [
+       "S3",
+       "SEC-1"
+      ],
+      "entity_type": {
+       "snomed": "body structure",
+       "umls": "Body Part, Organ, or Organ Component"
+      }
+     },
+     {
+      "label": "E6",
+      "spans": [
+       {
+        "start": 107,
+        "end": 114
+       }
+      ],
+      "section_name": "IMPRESSION",
+      "attributes": {
+       "heading_status": "outside_heading",
+       "polarity": "asserted"
+      },
+      "concept_links": [
+       "Csnomed6"
+      ],
+      "locations": [
+       "S4",
+       "SEC-1"
+      ],
+      "entity_type": {
+       "snomed": "person",
+       "umls": "Patient or Disabled Group"
+      }
+     },
+     {
+      "label": "E7",
+      "spans": [
+       {
+        "start": 115,
+        "end": 130
+       }
+      ],
+      "section_name": "IMPRESSION",
+      "attributes": {
+       "heading_status": "outside_heading",
+       "polarity": "asserted"
+      },
+      "concept_links": [
+       "Csnomed7"
+      ],
+      "locations": [
+       "S4",
+       "SEC-1"
+      ],
+      "entity_type": {
+       "snomed": "situation",
+       "umls": "Finding"
+      }
+     }
+    ],
+    "assumed": []
+   },
+   "concepts": {
+    "snomed": [
+     {
+      "label": "Csnomed0",
+      "concept_id": "272118002",
+      "description": "Acuteness (qualifier value)"
+     },
+     {
+      "label": "Csnomed1",
+      "concept_id": "1386000",
+      "description": "Intracranial hemorrhage (disorder)"
+     },
+     {
+      "label": "Csnomed2",
+      "concept_id": "255507004",
+      "description": "Small (qualifier value)"
+     },
+     {
+      "label": "Csnomed3",
+      "concept_id": "90734009",
+      "description": "Chronic (qualifier value)"
+     },
+     {
+      "label": "Csnomed4",
+      "concept_id": "230698000",
+      "description": "Lacunar infarction (disorder)"
+     },
+     {
+      "label": "Csnomed5",
+      "concept_id": "110683006",
+      "description": "Structure of left basal nucleus (body structure)"
+     },
+     {
+      "label": "Csnomed6",
+      "concept_id": "116154003",
+      "description": "Patient (person)"
+     },
+     {
+      "label": "Csnomed7",
+      "concept_id": "162298006",
+      "description": "No headache (situation)"
+     }
+    ]
+   },
+   "relations": {},
+   "locations": {
+    "sections": [
+     {
+      "label": "SEC-1",
+      "spans": [
+       {
+        "start": 0,
+        "end": 131
+       }
+      ],
+      "name": "IMPRESSION",
+      "level": 0,
+      "parent": null,
+      "heading": "H0"
+     }
+    ],
+    "sentences": [
+     {
+      "label": "S2",
+      "spans": [
+       {
+        "start": 0,
+        "end": 45
+       }
+      ],
+      "sections": [
+       "SEC-1"
+      ]
+     },
+     {
+      "label": "S3",
+      "spans": [
+       {
+        "start": 46,
+        "end": 102
+       }
+      ],
+      "sections": [
+       "SEC-1"
+      ]
+     },
+     {
+      "label": "S4",
+      "spans": [
+       {
+        "start": 103,
+        "end": 131
+       }
+      ],
+      "sections": [
+       "SEC-1"
+      ]
+     }
+    ],
+    "headings": [
+     {
+      "label": "H0",
+      "spans": [
+       {
+        "start": 0,
+        "end": 10
+       }
+      ],
+      "section": "SEC-1"
+     }
+    ]
+   }
+  }
+ ]
+}
+
+Q: Batch job output data sample (Data sample format: URL or Text; limit 10,000 characters)
+
+A:
+Input: a JSON Lines file with SplitType=Line and AssembleWith=Line, one document per line:
+
+{"id": "example-1", "category": "radiology", "subcategory": "ct", "text": "IMPRESSION: No acute intracranial hemorrhage. Small chronic lacunar infarct in the left basal ganglia. The patient denies headache."}
+
+Output (the .out file): one result per input line, in input order, each a complete result for that one document on a single line:
+
+{"format":"emtellipro-json-2","version":"2.37.0","engine-version":"auto-processor-19.28.2","documents":[{"id":"example-1","attributes":{"category":{"value":"Radiology","method":"manual"},"subcategory":{"value":"CT","method":"manual"}},"processing_status":"success","ontology_versions":{"snomed":{"release_version":"2026-09-01","release_type":"snapshot","packaging_date":"2026-10-23","language":"en_us"}},"entities":{"found":[{"label":"E0","spans":[{"start":15,"end":20}],"section_name":"IMPRESSION","attributes":{"heading_status":"outside_heading","polarity":"negated"},"concept_links":["Csnomed0"],"locations":["S2","SEC-1"],"entity_type":{"snomed":"qualifier value","umls":"Temporal Concept"}},{"label":"E1","spans":[{"start":21,"end":44}],"section_name":"IMPRESSION","attributes":{"heading_status":"outside_heading","polarity":"negated"},"concept_links":["Csnomed1"],"locations":["S2","SEC-1"],"entity_type":{"snomed":"disorder","umls":"Pathologic Function"}},{"label":"E2","spans":[{"start":46,"end":51}],"section_name":"IMPRESSION","attributes":{"heading_status":"outside_heading","polarity":"asserted"},"concept_links":["Csnomed2"],"locations":["S3","SEC-1"],"entity_type":{"snomed":"qualifier value","umls":"Quantitative Concept"}},{"label":"E3","spans":[{"start":52,"end":59}],"section_name":"IMPRESSION","attributes":{"heading_status":"outside_heading","polarity":"asserted"},"concept_links":["Csnomed3"],"locations":["S3","SEC-1"],"entity_type":{"snomed":"qualifier value","umls":"Temporal Concept"}},{"label":"E4","spans":[{"start":60,"end":75}],"section_name":"IMPRESSION","attributes":{"heading_status":"outside_heading","polarity":"asserted"},"concept_links":["Csnomed4"],"locations":["S3","SEC-1"],"entity_type":{"snomed":"disorder","umls":"Disease or Syndrome"}},{"label":"E5","spans":[{"start":83,"end":101}],"section_name":"IMPRESSION","attributes":{"heading_status":"outside_heading","polarity":"asserted"},"concept_links":["Csnomed5"],"locations":["S3","SEC-1"],"entity_type":{"snomed":"body structure","umls":"Body Part, Organ, or Organ Component"}},{"label":"E6","spans":[{"start":107,"end":114}],"section_name":"IMPRESSION","attributes":{"heading_status":"outside_heading","polarity":"asserted"},"concept_links":["Csnomed6"],"locations":["S4","SEC-1"],"entity_type":{"snomed":"person","umls":"Patient or Disabled Group"}},{"label":"E7","spans":[{"start":115,"end":130}],"section_name":"IMPRESSION","attributes":{"heading_status":"outside_heading","polarity":"asserted"},"concept_links":["Csnomed7"],"locations":["S4","SEC-1"],"entity_type":{"snomed":"situation","umls":"Finding"}}],"assumed":[]},"concepts":{"snomed":[{"label":"Csnomed0","concept_id":"272118002","description":"Acuteness (qualifier value)"},{"label":"Csnomed1","concept_id":"1386000","description":"Intracranial hemorrhage (disorder)"},{"label":"Csnomed2","concept_id":"255507004","description":"Small (qualifier value)"},{"label":"Csnomed3","concept_id":"90734009","description":"Chronic (qualifier value)"},{"label":"Csnomed4","concept_id":"230698000","description":"Lacunar infarction (disorder)"},{"label":"Csnomed5","concept_id":"110683006","description":"Structure of left basal nucleus (body structure)"},{"label":"Csnomed6","concept_id":"116154003","description":"Patient (person)"},{"label":"Csnomed7","concept_id":"162298006","description":"No headache (situation)"}]},"relations":{},"locations":{"sections":[{"label":"SEC-1","spans":[{"start":0,"end":131}],"name":"IMPRESSION","level":0,"parent":null,"heading":"H0"}],"sentences":[{"label":"S2","spans":[{"start":0,"end":45}],"sections":["SEC-1"]},{"label":"S3","spans":[{"start":46,"end":102}],"sections":["SEC-1"]},{"label":"S4","spans":[{"start":103,"end":131}],"sections":["SEC-1"]}],"headings":[{"label":"H0","spans":[{"start":0,"end":10}],"section":"SEC-1"}]}}]}
+
+Q: Output parameters, optional (up to 25 total)
+
+A:
+Output parameter 1:
+Name: format
+Description: The result format: emtellipro-json-2.
+
+Output parameter 2:
+Name: version
+Description: The version of the result format, for example 2.37.0.
+
+Output parameter 3:
+Name: engine-version
+Description: The version of the processing engine that produced the result.
+
+Output parameter 4:
+Name: documents
+Description: One entry per input document.
+
+Output parameter 5:
+Name: documents[].id
+Description: The document's id, as sent.
+
+Output parameter 6:
+Name: documents[].processing_status
+Description: success or error.
+
+Output parameter 7:
+Name: documents[].attributes
+Description: The document's category and subcategory, each with value and method (manual if you gave it, automatic if detected).
+
+Output parameter 8:
+Name: documents[].ontology_versions
+Description: The release of each ontology used (release_version, release_type, packaging_date, language).
+
+Output parameter 9:
+Name: documents[].entities.found
+Description: The medical terms found in the text. Each has label (e.g. E0), spans (character offsets, start and end), section_name, attributes, concept_links (labels of linked concepts), locations (labels of the sentence and section it is in) and entity_type (e.g. disorder, procedure, body structure).
+
+Output parameter 10:
+Name: documents[].entities.found[].attributes
+Description: heading_status (inside_heading or outside_heading), and the attributes the features requested: polarity (asserted or negated), uncertainty (certain or uncertain), question_status, guidance, known_ambiguity; on Extended and Clinical context, measurement_unit; on Clinical context, experiencer (e.g. patient, provider, a family member) and factuality (factual, hypothetical or generic).
+
+Output parameter 11:
+Name: documents[].entities.assumed
+Description: Entities implied by context rather than written in the text (patient or family), referred to by relations.
+
+Output parameter 12:
+Name: documents[].concepts
+Description: The linked concepts, grouped by ontology (for example snomed and rxnorm, and the ICD-10-CM codes). Each has label (e.g. Csnomed0), concept_id (the code) and description. ICD-10-CM concepts also give the map's rule, advice, group, priority and category.
+
+Output parameter 13:
+Name: documents[].relations
+Description: Relations by type (for example medications, followups, reportedevents; on Extended and Clinical context also anatomicsites, measurements, qualifiers, temporalities, experiencers, imagelinks). Each has label, attributes, args (the related entities, by role) and concept_links. Empty when no relation feature is requested.
+
+Output parameter 14:
+Name: documents[].locations
+Description: The document's sections (name, level, parent, heading), sentences and headings, each with label and spans.
+
+Output parameter 15:
+Name: documents[].text
+Description: The document's text, present when the text feature is requested, or when the input had no plain text (PDF); spans then refer to this text.
+
+Output parameter 16:
+Name: error
+Description: On failure only, instead of the result: a message saying what went wrong, for example the feature refused.
