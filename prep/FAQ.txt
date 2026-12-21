@@ -1,0 +1,300 @@
+Section: Define input and output parameters
+
+Model input details
+
+Q: Model input summary (limit 10,000 characters)
+
+A:
+The emtelligent Prep API takes a bundle of clinical documents - one PDF or TIFF holding several documents one after another (reports, notes, letters) - and splits it into its documents. For each one it decides the document type, reads its text, and extracts its metadata: date, institution, author, patient, a summary. The answer is ready to send to the emtelligent NLP API: one record per document, as JSON Lines.
+
+Each request is one bundle:
+
++------------------+------------------------------------------------------------+
+| Content type     | Request body                                               |
++------------------+------------------------------------------------------------+
+| application/pdf  | the bundle as a PDF file                                   |
+| image/tiff       | the bundle as a TIFF file                                  |
+| application/json | {"document": "<the bundle, base64>", "operation": ...,     |
+|                  | "params": {...}, "output": ..., "include_pdfs": ...}       |
++------------------+------------------------------------------------------------+
+
+Options. Send them in the request's custom attributes (CustomAttributes in boto3, --custom-attributes in the AWS CLI) as key=value pairs separated by ";", for example operation=split-ocr;nosplit=all; or in a JSON request body, which is the only way to set ep_rollup and the only way to set options in batch transform.
+
++------------------+-----------------------------+--------------+---------------------------------+
+| Option           | Values                      | Default      | Effect                          |
++------------------+-----------------------------+--------------+---------------------------------+
+| operation        | split-ocr-ep, split-ocr,    | split-ocr-ep | the steps: split the bundle,    |
+|                  | split, ocr                  |              | read the text, build the        |
+|                  |                             |              | records; ocr reads the file as  |
+|                  |                             |              | one document                    |
+| nosplit          | all, fast                   | not set      | treat the whole file as one     |
+|                  |                             |              | document (fast: typed from its  |
+|                  |                             |              | first five pages)               |
+| sections         | true, false                 | false        | also split documents into their |
+|                  |                             |              | sections                        |
+| splitter_version | v1, v2, v3                  | current      | the splitting method            |
+| ep_rollup        | an object of field -> value | -            | values set on every record      |
+|                  | (JSON body only)            |              | (e.g. subject_id, subject_dob)  |
+| include_pdfs     | true, false                 | false        | include each document's PDF in  |
+|                  |                             |              | the JSON summary (JSON Lines    |
+|                  |                             |              | records always carry it)        |
+| output           | jsonl, json                 | jsonl        | records, or the JSON summary    |
++------------------+-----------------------------+--------------+---------------------------------+
+
+The Accept header can also choose the JSON summary (Accept: application/json), in every call type.
+
+How to send bundles:
+- Asynchronous endpoint (InvokeEndpointAsync): upload the bundle to S3 and pass its location. This is the way to use the Prep API: a bundle takes minutes, longer than a real-time endpoint allows.
+- Batch transform: point the job at an S3 prefix of bundles, with SplitType None; each file is one request. A PDF or TIFF sent as itself is processed with the defaults; to set options, send JSON bodies.
+
+The USAGE.md guide that comes with this listing gives complete AWS CLI commands for both, and getting-started.ipynb runs both with a synthetic sample bundle. prep-sagemaker.openapi.json describes the requests and responses formally (OpenAPI 3.1). Full documentation: [emtelligent Prep API](https://docs.emtelligent.com/prep/overview).
+
+Q: Input limitations, optional (limit 1,000 characters)
+
+A:
+One bundle per request: a PDF or TIFF, sent as itself or base64-encoded in a JSON body. Use an asynchronous endpoint or batch transform: a request may take up to 60 minutes, so send charts of up to about 1,500 pages and split larger files. Asynchronous endpoint: up to 1 GB per request. Batch transform: up to 25 MB per request (about 18 MB of bundle in a base64 JSON body), 4 at once; set InvocationsTimeoutInSeconds to 3600 (SageMaker's default is 10 minutes). Batch transform cannot send custom attributes: use JSON bodies for options. A file that is not a PDF or TIFF, a JSON body without a base64 document, or an unknown option gets HTTP 400; other content types get HTTP 415.
+
+Q: Real-time input data sample (Data sample format: URL or Text; limit 10,000 characters)
+
+A:
+The Prep API runs on asynchronous endpoints, not real-time ones: a bundle takes minutes, longer than the 60 seconds a real-time request allows. The request body is the bundle file itself (binary), uploaded to S3, for example with the AWS CLI:
+
+aws s3 cp bundle.pdf s3://<bucket>/in/bundle.pdf
+aws sagemaker-runtime invoke-endpoint-async --endpoint-name <endpoint> \
+  --input-location s3://<bucket>/in/bundle.pdf \
+  --content-type application/pdf \
+  --invocation-timeout-seconds 3600
+
+For Content Type: application/pdf or image/tiff: the bundle file, such as a scanned chart holding an ECG report, an echocardiogram report and a discharge summary.
+
+For Content Type: application/json, with options:
+
+{"document": "<the bundle, base64>",
+ "operation": "split-ocr-ep",
+ "params": {"ep_rollup": {"subject_dob": "1966-08-01", "subject_gender": "male"}}}
+
+The getting-started.ipynb notebook that comes with this listing generates a synthetic three-page bundle (a CT report and a discharge summary) and sends it.
+
+Section: Input parameters and custom attributes
+
+Q: Input parameters, optional (up to 25 total)
+
+A:
+Input parameter 1:
+Name: ContentType
+Description: The request's content type: the bundle as a PDF or TIFF, or a JSON body holding the bundle base64-encoded with options.
+Constraints: one of application/pdf, image/tiff, application/json; others get HTTP 415.
+Is it required? Yes
+
+Input parameter 2:
+Name: Request body (the bundle)
+Description: One bundle: the PDF or TIFF file itself, or a JSON body with the file base64-encoded in "document".
+Constraints: must be a PDF or TIFF (HTTP 400 otherwise); up to about 1,500 pages per request; batch transform up to 25 MB per bundle.
+Is it required? Yes
+
+Input parameter 3:
+Name: document (JSON body)
+Description: The bundle, base64-encoded, in an application/json request.
+Constraints: base64 of a PDF or TIFF file.
+Is it required? Yes, in a JSON body
+
+Input parameter 4:
+Name: operation
+Description: The steps to run: split-ocr-ep splits the bundle into documents, reads their text and builds the records for the emtelligent NLP API; split-ocr and split stop earlier; ocr reads the file as one document without splitting.
+Constraints: one of split-ocr-ep, split-ocr, split, ocr; default split-ocr-ep. In the custom attributes or a JSON body.
+Is it required? No
+
+Input parameter 5:
+Name: output
+Description: The answer's form: jsonl, one record per document; json, the JSON summary.
+Constraints: jsonl or json; default jsonl for operations that build records.
+Is it required? No
+
+Input parameter 6:
+Name: Accept (header)
+Description: application/json asks for the JSON summary instead of the records; available in every call type, batch transform included (TransformOutput's Accept).
+Constraints: application/jsonlines (default) or application/json.
+Is it required? No
+
+Input parameter 7:
+Name: include_pdfs
+Description: Whether the JSON summary includes each document's PDF, base64-encoded. JSON Lines records always carry their PDF.
+Constraints: true or false; default false.
+Is it required? No
+
+Input parameter 8:
+Name: nosplit
+Description: Do not split: treat the whole file as one document, typed and described from all its pages (all) or from its first five (fast, quicker).
+Constraints: all or fast; not set by default.
+Is it required? No
+
+Input parameter 9:
+Name: sections
+Description: Also split documents into their sections.
+Constraints: true or false; default false.
+Is it required? No
+
+Input parameter 10:
+Name: splitter_version
+Description: The splitting method.
+Constraints: v1, v2 or v3; the current default when not set.
+Is it required? No
+
+Input parameter 11:
+Name: params.ep_rollup (JSON body only)
+Description: Values to set on every record of the bundle (e.g. subject_id, subject_dob, subject_gender), in place of what is found in the documents.
+Constraints: an object of field -> value; text, pdf, id and document_summary cannot be set.
+Is it required? No
+
+Section: Model output details
+
+Q: Model output summary (limit 10,000 characters)
+
+A:
+By default the answer is JSON Lines (application/jsonlines): one record per document found, in bundle order. Each record is a document in the emtelligent NLP API's input format, ready to send to it:
+
++----------------------------+-------------------------------------------------------------+
+| Field                      | Meaning                                                     |
++----------------------------+-------------------------------------------------------------+
+| id                         | <request id>-<NNNN>, unique per document                    |
+| source_document_id_2       | the document's position in the bundle (0001, 0002, ...)     |
+| category, subcategory      | the document type, e.g. Radiology / CT, Clinical /          |
+|                            | Discharge Summary                                           |
+| original_category          | the broad category as first assigned                        |
+| description                | a short title, e.g. Right Wrist MRI                         |
+| chartdate                  | the document's date (YYYY-MM-DD)                            |
+| institution                | the hospital, clinic or laboratory                          |
+| author_name                | who wrote or signed the document                            |
+| requestor                  | who requested it (ordering clinician)                       |
+| subject_name, subject_id   | the patient's name and identifier as written in it          |
+| source_document_id         | the document's own identifier (report, accession number)    |
+| document_summary           | a short summary                                             |
+| text                       | the document's text                                         |
+| pdf                        | the document's pages as a PDF, base64-encoded               |
++----------------------------+-------------------------------------------------------------+
+
+A field the document does not show is empty or n/a. Fields set with ep_rollup are added to every record.
+
+With output=json (or Accept: application/json), and for operations that build no records, the answer is the JSON summary (application/json): job_id, status, operation, and documents, each with its id, pages (the bundle's page numbers in it), metadata (the fields above, with the short title as document_heading), text and, when built, its record (emtellipro); emtellipro_jsonl holds all the records as JSON Lines. A job that partly failed lists errors.
+
+Where the answer is returned:
+
++-----------------------+--------------------------------------------------------+
+| Inference type        | Answer                                                 |
++-----------------------+--------------------------------------------------------+
+| Asynchronous endpoint | the S3 object at the OutputLocation returned when the  |
+|                       | request is submitted                                   |
+| Batch transform       | <input file name>.out under the job's S3 output path   |
++-----------------------+--------------------------------------------------------+
+
+Errors. An error's body is {"error": "<message>"}. On an asynchronous endpoint it appears at the request's FailureLocation instead of OutputLocation.
+
++--------+-------------------------------------------------------------------+
+| Status | Meaning                                                           |
++--------+-------------------------------------------------------------------+
+| 200    | the bundle was processed (a partly failed job answers with what   |
+|        | it produced; the JSON summary lists errors)                       |
+| 400    | not a PDF or TIFF, a JSON body without a base64 document, or an   |
+|        | unknown option or value (the message says which)                  |
+| 413    | the upload is larger than the container's limit (2,048 MB; an     |
+|        | asynchronous request is held to SageMaker's 1 GB before that)     |
+| 415    | not application/pdf, image/tiff or application/json               |
+| 500    | processing failed and produced no documents; the summary lists    |
+|        | errors                                                            |
+| 504    | not finished within the time limit; split very large files        |
++--------+-------------------------------------------------------------------+
+
+Q: Real-time output data sample (Data sample format: URL or Text; limit 10,000 characters)
+
+A:
+The Prep API runs on asynchronous endpoints; this is the answer an asynchronous request returns at its OutputLocation, with the defaults (operation=split-ocr-ep, JSON Lines). It is for a synthetic chart (no real patient), as the model returned it, trimmed to its first two documents, with each document's PDF cut short:
+
+{"text": "City Hospital ECG Report\nReport ID: 1000001\nQRS: 78 ms\nQT / QTcBaz: 373 / 434 ms\nPR: 158 ms\nP: 98 ms\nRR / PP: 734 / 731 ms\nP / QRS / T: 79 / -2 / 66 degrees\n\nImpression:\nSinus bradycardia. Otherwise no change from prior ECG.\n\nPatient Name: Shui Chan\nPatient ID: 11110001\nDOB: 1966-08-01 04:10:48\nDate/Time: 2022-03-04 12:25:31\nTechnician: ML\nOrdering MD: Valeria Perrin\nAttending MD: Obi Okonkwo", "pdf": "JVBERi0xLjMKJb/3ov4KMyAwIG9iago8PCAvTGlu...(trimmed)", "source_document_id": "1000001", "original_category": "Cardiology", "institution": "City Hospital", "subject_id": "11110001", "chartdate": "2022-03-04", "author_name": "Obi Okonkwo", "subject_name": "Shui Chan", "requestor": "Valeria Perrin", "document_summary": "Page 1: Document/Report/Accession Number: 1000001 | Chart Date: 2022-03-04 12:25:31 | Ordering Physician: Valeria Perrin | Authoring/Attending Physician: Obi Okonkwo | Institution: City Hospital | Patient Metadata: Shui Chan, 11110001 | Report Type: Cardiology ECG Report | Content Summary: An ECG report showing sinus bradycardia. The page is dominated by ECG waveforms (leads I, II, III, V1, V2, V3, V4, V5, V6, aVR, aVL, aVF) and associated measurements for QRS, PR, and P intervals.", "category": "Cardiology", "subcategory": "ECG", "description": "ECG Report", "source_document_id_2": "0001", "id": "88dda6d298924cd193f713f85a29eff6-0001"}
+{"text": "t\nGENERAL HEART HOSPITAL:\nCardiac Imaging Laboratory\n100 Main Street\nAnywhere, ST 99999\n(800) 555-5555\nDOB: 1966-08-01 04:10:48        Check-in #: 1111222           Unit #: n/a\nPatient Location: Outpatient    Procedure date: 2022-01-29    MRN: 11110001\nAccession: 1000012              05:52:57\n\nShui Chan                       Dictating Physician: Obi Okonkwo\n333 Anytown Street              Ordering Physician: Cathaoir Mac Griogair\nAnystate,USA 55511\n\nINDICATION: Cardiomegaly. Father had severe aortic stenosis.\nTECHNIQUE:\nEchocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.\nFINDINGS:\nComparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.\nIMPRESSION:\n1. LV Ejection fraction estimated at 65%.\n2. Mild left atrial enlargement.\n3. Mild tricuspid regurgitation.\n4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension.\nFINAL\nSTRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy.", "pdf": "JVBERi0xLjMKJb/3ov4KMyAwIG9iago8PCAvTGlu...(trimmed)", "source_document_id": "1000012", "original_category": "Cardiology", "institution": "General Heart Hospital", "subject_id": "11110001", "chartdate": "2022-01-29", "author_name": "Obi Okonkwo", "subject_name": "Shui Chan", "requestor": "Cathaoir Mac Griogair", "document_summary": "Page 1: Document/Report/Accession Number: 1000012 | Chart Date: 2022-01-29 05:52:57 | Ordering Physician: Cathaoir Mac Griogair | Authoring/Attending Physician: Obi Okonkwo | Institution: General Heart Hospital | Patient Metadata: Shui Chan, 11110001 | Report Type: Cardiology Echocardiogram | Content Summary: Echocardiogram report for cardiomegaly. Findings include left atrial enlargement (4.4 cm), LV ejection fraction estimated at 65%, and mild tricuspid regurgitation. Pulmonary systolic pressure is 42 mmHg.", "category": "Cardiology", "subcategory": "Echocardiogram", "description": "Echocardiogram", "source_document_id_2": "0002", "id": "88dda6d298924cd193f713f85a29eff6-0002"}
+
+Q: Batch job output data sample (Data sample format: URL or Text; limit 10,000 characters)
+
+A:
+A PDF or TIFF bundle in batch transform is processed with the defaults, so its .out file holds the same JSON Lines records: one per document found, in bundle order. For the same synthetic chart, trimmed to its first two documents, with each document's PDF cut short:
+
+{"text": "City Hospital ECG Report\nReport ID: 1000001\nQRS: 78 ms\nQT / QTcBaz: 373 / 434 ms\nPR: 158 ms\nP: 98 ms\nRR / PP: 734 / 731 ms\nP / QRS / T: 79 / -2 / 66 degrees\n\nImpression:\nSinus bradycardia. Otherwise no change from prior ECG.\n\nPatient Name: Shui Chan\nPatient ID: 11110001\nDOB: 1966-08-01 04:10:48\nDate/Time: 2022-03-04 12:25:31\nTechnician: ML\nOrdering MD: Valeria Perrin\nAttending MD: Obi Okonkwo", "pdf": "JVBERi0xLjMKJb/3ov4KMyAwIG9iago8PCAvTGlu...(trimmed)", "source_document_id": "1000001", "original_category": "Cardiology", "institution": "City Hospital", "subject_id": "11110001", "chartdate": "2022-03-04", "author_name": "Obi Okonkwo", "subject_name": "Shui Chan", "requestor": "Valeria Perrin", "document_summary": "Page 1: Document/Report/Accession Number: 1000001 | Chart Date: 2022-03-04 12:25:31 | Ordering Physician: Valeria Perrin | Authoring/Attending Physician: Obi Okonkwo | Institution: City Hospital | Patient Metadata: Shui Chan, 11110001 | Report Type: Cardiology ECG Report | Content Summary: An ECG report showing sinus bradycardia. The page is dominated by ECG waveforms (leads I, II, III, V1, V2, V3, V4, V5, V6, aVR, aVL, aVF) and associated measurements for QRS, PR, and P intervals.", "category": "Cardiology", "subcategory": "ECG", "description": "ECG Report", "source_document_id_2": "0001", "id": "88dda6d298924cd193f713f85a29eff6-0001"}
+{"text": "t\nGENERAL HEART HOSPITAL:\nCardiac Imaging Laboratory\n100 Main Street\nAnywhere, ST 99999\n(800) 555-5555\nDOB: 1966-08-01 04:10:48        Check-in #: 1111222           Unit #: n/a\nPatient Location: Outpatient    Procedure date: 2022-01-29    MRN: 11110001\nAccession: 1000012              05:52:57\n\nShui Chan                       Dictating Physician: Obi Okonkwo\n333 Anytown Street              Ordering Physician: Cathaoir Mac Griogair\nAnystate,USA 55511\n\nINDICATION: Cardiomegaly. Father had severe aortic stenosis.\nTECHNIQUE:\nEchocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.\nFINDINGS:\nComparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.\nIMPRESSION:\n1. LV Ejection fraction estimated at 65%.\n2. Mild left atrial enlargement.\n3. Mild tricuspid regurgitation.\n4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension.\nFINAL\nSTRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy.", "pdf": "JVBERi0xLjMKJb/3ov4KMyAwIG9iago8PCAvTGlu...(trimmed)", "source_document_id": "1000012", "original_category": "Cardiology", "institution": "General Heart Hospital", "subject_id": "11110001", "chartdate": "2022-01-29", "author_name": "Obi Okonkwo", "subject_name": "Shui Chan", "requestor": "Cathaoir Mac Griogair", "document_summary": "Page 1: Document/Report/Accession Number: 1000012 | Chart Date: 2022-01-29 05:52:57 | Ordering Physician: Cathaoir Mac Griogair | Authoring/Attending Physician: Obi Okonkwo | Institution: General Heart Hospital | Patient Metadata: Shui Chan, 11110001 | Report Type: Cardiology Echocardiogram | Content Summary: Echocardiogram report for cardiomegaly. Findings include left atrial enlargement (4.4 cm), LV ejection fraction estimated at 65%, and mild tricuspid regurgitation. Pulmonary systolic pressure is 42 mmHg.", "category": "Cardiology", "subcategory": "Echocardiogram", "description": "Echocardiogram", "source_document_id_2": "0002", "id": "88dda6d298924cd193f713f85a29eff6-0002"}
+
+Q: Output parameters, optional (up to 25 total)
+
+A:
+Output parameter 1:
+Name: id
+Description: <request id>-<NNNN>, unique per document.
+
+Output parameter 2:
+Name: source_document_id_2
+Description: The document's position in the bundle (0001, 0002, ...).
+
+Output parameter 3:
+Name: category, subcategory
+Description: The document type, e.g. Radiology / CT, Clinical / Discharge Summary, Cardiology / ECG.
+
+Output parameter 4:
+Name: original_category
+Description: The broad category as first assigned.
+
+Output parameter 5:
+Name: description
+Description: A short title, e.g. Right Wrist MRI.
+
+Output parameter 6:
+Name: chartdate
+Description: The document's date (YYYY-MM-DD).
+
+Output parameter 7:
+Name: institution
+Description: The hospital, clinic or laboratory.
+
+Output parameter 8:
+Name: author_name
+Description: Who wrote or signed the document.
+
+Output parameter 9:
+Name: requestor
+Description: Who requested it (the ordering clinician).
+
+Output parameter 10:
+Name: subject_name, subject_id
+Description: The patient's name and identifier as written in the document.
+
+Output parameter 11:
+Name: source_document_id
+Description: The document's own identifier (report, accession or similar number).
+
+Output parameter 12:
+Name: document_summary
+Description: A short summary of the document.
+
+Output parameter 13:
+Name: text
+Description: The document's text.
+
+Output parameter 14:
+Name: pdf
+Description: The document's pages as a PDF, base64-encoded; always present in JSON Lines records.
+
+Output parameter 15:
+Name: job_id, status, operation (JSON summary)
+Description: The request's identifier, its final state, and the operation run.
+
+Output parameter 16:
+Name: documents (JSON summary)
+Description: One entry per document: id, pages (the bundle's page numbers in it), metadata, text and, when built, its record (emtellipro).
+
+Output parameter 17:
+Name: emtellipro_jsonl (JSON summary)
+Description: All the records, as JSON Lines.
+
+Output parameter 18:
+Name: errors (JSON summary)
+Description: For a job that partly or wholly failed: what failed.
+
+Output parameter 19:
+Name: error
+Description: On a refused request only, instead of a result: a message saying what went wrong.

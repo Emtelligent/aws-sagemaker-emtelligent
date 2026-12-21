@@ -1,0 +1,627 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "emtelligent OCR API on Amazon SageMaker",
+  "version": "2026.12.18-1",
+  "description": "The serving contract of the **emtelligent OCR API** model package on Amazon SageMaker:\nwhat the model container accepts and answers. You do not call these paths\nover HTTP: you call SageMaker (`InvokeEndpoint`, `InvokeEndpointAsync` or a batch\ntransform job, from boto3, the AWS CLI or an SDK), and SageMaker passes the\nrequest to the container. This page describes the payload; this is how each\npart is sent:\n\n| In this reference | Real-time `InvokeEndpoint` | Asynchronous `InvokeEndpointAsync` | Batch transform |\n| --- | --- | --- | --- |\n| the request body (the document) | `Body` | the S3 object at `InputLocation` | the S3 objects under `TransformInput`'s `S3Uri` |\n| the request content type | `ContentType` | `ContentType` | `TransformInput.ContentType` |\n| the `X-Amzn-SageMaker-Custom-Attributes` header | `CustomAttributes` | `CustomAttributes` | **not available**: batch transform cannot send it |\n| the 200 response body | the response's `Body` | the S3 object at the returned `OutputLocation` | `<input name>.out` under `S3OutputPath` |\n\n**Options by call type.** The only option is `output` (`json`, `text` or\n`markdown`), sent in the custom attributes. Real-time and asynchronous requests\ncan set it. **Batch transform always returns the default, `output=json`**; to get\nplain text from batch results, use each page's `text` field.\n\n```python\nimport boto3\n\nruntime = boto3.client(\"sagemaker-runtime\")\n\n# real-time: a short document in the request body, each page's text back\nwith open(\"report.pdf\", \"rb\") as f:\n    response = runtime.invoke_endpoint(\n        EndpointName=\"my-ocr-endpoint\",\n        ContentType=\"application/pdf\",\n        CustomAttributes=\"output=text\",\n        Body=f.read(),\n    )\nresult = response[\"Body\"].read()\n\n# asynchronous: a longer document already in S3; the result appears at OutputLocation\nresponse = runtime.invoke_endpoint_async(\n    EndpointName=\"my-ocr-endpoint\",\n    InputLocation=\"s3://my-bucket/in/chart.pdf\",\n    ContentType=\"application/pdf\",\n    InvocationTimeoutSeconds=3600,\n)\nprint(response[\"OutputLocation\"])\n```\n\nReal-time endpoints allow 60 seconds a request, so send longer documents\nasynchronously (up to 60 minutes) or by batch transform.\n"
+ },
+ "paths": {
+  "/ping": {
+   "get": {
+    "operationId": "ping",
+    "summary": "Health check (SageMaker's)",
+    "description": "SageMaker calls this to decide whether the endpoint is in service.",
+    "responses": {
+     "200": {
+      "description": "Ready.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Health"
+        },
+        "example": {
+         "status": "healthy"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "Still starting: the models are loading.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Health"
+        },
+        "example": {
+         "status": "starting"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/execution-parameters": {
+   "get": {
+    "operationId": "executionParameters",
+    "summary": "Batch transform settings",
+    "description": "Batch transform asks this before a job: one document per request, 8 at once, each up to 12 MB (SageMaker limits the two together to 100 MB); use an asynchronous endpoint for larger documents.",
+    "responses": {
+     "200": {
+      "description": "The settings.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ExecutionParameters"
+        },
+        "example": {
+         "MaxConcurrentTransforms": 8,
+         "BatchStrategy": "SINGLE_RECORD",
+         "MaxPayloadInMB": 12
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/invocations": {
+   "post": {
+    "operationId": "invocations",
+    "summary": "Read a document",
+    "description": "Send one document as the request body, with its own content type. The answer is the document's OCR result: the full result by default, or each page's text.",
+    "parameters": [
+     {
+      "name": "X-Amzn-SageMaker-Custom-Attributes",
+      "in": "header",
+      "required": false,
+      "description": "Options as `key=value` (several separated by `;`); in boto3, `CustomAttributes`. Not available in batch transform. The only key is `output`: `json` (default) returns the full result with each page's layout blocks; `text` returns each page's text; `markdown` the same, with tables in Markdown.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "output=json",
+        "output=text",
+        "output=markdown"
+       ],
+       "default": "output=json"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "description": "The document itself.",
+     "content": {
+      "application/pdf": {
+       "schema": {
+        "type": "string",
+        "format": "binary",
+        "description": "A PDF file."
+       }
+      },
+      "image/tiff": {
+       "schema": {
+        "type": "string",
+        "format": "binary",
+        "description": "A TIFF file."
+       }
+      },
+      "image/png": {
+       "schema": {
+        "type": "string",
+        "format": "binary",
+        "description": "A PNG file."
+       }
+      },
+      "image/jpeg": {
+       "schema": {
+        "type": "string",
+        "format": "binary",
+        "description": "A JPEG file."
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The OCR result.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "oneOf": [
+          {
+           "$ref": "#/components/schemas/OcrResult"
+          },
+          {
+           "$ref": "#/components/schemas/PageTexts"
+          }
+         ]
+        },
+        "examples": {
+         "json": {
+          "summary": "output=json",
+          "value": {
+           "job_id": "bbaa0e85-98b4-41cc-9606-beab451bb735",
+           "filename": "document",
+           "total_pages": 17,
+           "failed_pages": [],
+           "pages": [
+            {
+             "page_number": 1,
+             "text": "City Hospital ECG Report\n\nReport ID: 1000001\nQRS: 78 ms\nQT / QTcBaz: 373 / 434 ms\nPR: 158 ms\nP: 98 ms\nRR / PP: 734 / 731 ms\nP / QRS / T: 79 / -2 / 66 degrees\n\nImpression:\nSinus bradycardia. Otherwise no change from prior ECG.\n\nPatient Name: Shui Chan\nPatient ID: 11110001\nDOB: 1966-08-01 04:10:48\nDate/Time: 2022-03-04 12:25:31\nTechnician: ML\nOrdering MD: Valeria Perrin\nAttending MD: Obi Okonkwo\n\nI aVR V1 V4\nII aVL V2 V5\nIII aVF V3 V6\nV1\nII\nV5\n25mm/s 10mm/mV 150Hz 005D 12SL 250 CID: 1",
+             "text_lines": [],
+             "text_words": [],
+             "text_layout": [
+              {
+               "label": "chart",
+               "bbox": {
+                "coord": [
+                 0.0,
+                 0.06288,
+                 0.99561,
+                 0.90865
+                ]
+               },
+               "type": "text",
+               "lines": [],
+               "text": "City Hospital ECG Report\n\nReport ID: 1000001\nQRS: 78 ms\nQT / QTcBaz: 373 / 434 ms\nPR: 158 ms\nP: 98 ms\nRR / PP: 734 / 731 ms\nP / QRS / T: 79 / -2 / 66 degrees\n\nImpression:\nSinus bradycardia. Otherwise no change from prior ECG.\n\nPatient Name: Shui Chan\nPatient ID: 11110001\nDOB: 1966-08-01 04:10:48\nDate/Time: 2022-03-04 12:25:31\nTechnician: ML\nOrdering MD: Valeria Perrin\nAttending MD: Obi Okonkwo\n\nI aVR V1 V4\nII aVL V2 V5\nIII aVF V3 V6\nV1\nII\nV5\n25mm/s 10mm/mV 150Hz 005D 12SL 250 CID: 1",
+               "words": [],
+               "cell_boxes": [],
+               "html": null,
+               "markdown": null,
+               "plaintext": null,
+               "alignedtext": null,
+               "page_reading_order": null,
+               "doc_reading_order": null
+              }
+             ],
+             "error_type": null,
+             "error": null,
+             "vlm_failed_blocks": null
+            },
+            {
+             "page_number": 2,
+             "text": "GENERAL HEART HOSPITAL:\nCardiac Imaging Laboratory\n100 Main Street\nAnywhere, ST 99999\n(800) 555-5555\nDOB: 1966-08-01 04:10:48                           Check-in #: 1111222                    Unit #: n/a\nPatient Location: Outpatient Accession: 1000012    Procedure date: 2022-01-29 05:52:57    MRN: 11110001\n\nShui Chan                                          Dictating Physician: Obi Okonkwo\n333 Anytown Street                                 Ordering Physician: Cathaoir Mac Griogair\nAnystate,USA 55511\n\nINDICATION: Cardiomegaly. Father had severe aortic stenosis.\nTECHNIQUE:\nEchocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.\nFINDINGS:\nComparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.\nIMPRESSION:\n1. LV Ejection fraction estimated at 65%.\n2. Mild left atrial enlargement.\n3. Mild tricuspid regurgitation.\n4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension.\nFINAL    STRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy.",
+             "text_lines": [],
+             "text_words": [],
+             "text_layout": [
+              {
+               "label": "header",
+               "bbox": {
+                "coord": [
+                 0.09836,
+                 0.04159,
+                 0.03007,
+                 0.03261
+                ]
+               },
+               "type": "text",
+               "lines": [],
+               "text": "",
+               "words": [],
+               "cell_boxes": [],
+               "html": null,
+               "markdown": null,
+               "plaintext": null,
+               "alignedtext": null,
+               "page_reading_order": null,
+               "doc_reading_order": null
+              },
+              {
+               "label": "paragraph_title",
+               "bbox": {
+                "coord": [
+                 0.14034,
+                 0.04702,
+                 0.32172,
+                 0.02853
+                ]
+               },
+               "type": "text",
+               "lines": [],
+               "text": "GENERAL HEART HOSPITAL:",
+               "words": [],
+               "cell_boxes": [],
+               "html": null,
+               "markdown": null,
+               "plaintext": null,
+               "alignedtext": null,
+               "page_reading_order": null,
+               "doc_reading_order": null
+              },
+              {
+               "label": "header",
+               "bbox": {
+                "coord": [
+                 0.13792,
+                 0.07477,
+                 0.18716,
+                 0.05399
+                ]
+               },
+               "type": "text",
+               "lines": [],
+               "text": "Cardiac Imaging Laboratory\n100 Main Street\nAnywhere, ST 99999\n(800) 555-5555",
+               "words": [],
+               "cell_boxes": [],
+               "html": null,
+               "markdown": null,
+               "plaintext": null,
+               "alignedtext": null,
+               "page_reading_order": null,
+               "doc_reading_order": null
+              },
+              {
+               "label": "table",
+               "bbox": {
+                "coord": [
+                 0.07912,
+                 0.14014,
+                 0.86706,
+                 0.76462
+                ]
+               },
+               "type": "table",
+               "lines": [],
+               "text": "DOB: 1966-08-01 04:10:48                           Check-in #: 1111222                    Unit #: n/a\nPatient Location: Outpatient Accession: 1000012    Procedure date: 2022-01-29 05:52:57    MRN: 11110001\n\nShui Chan                                          Dictating Physician: Obi Okonkwo\n333 Anytown Street                                 Ordering Physician: Cathaoir Mac Griogair\nAnystate,USA 55511\n\nINDICATION: Cardiomegaly. Father had severe aortic stenosis.\nTECHNIQUE:\nEchocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.\nFINDINGS:\nComparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.\nIMPRESSION:\n1. LV Ejection fraction estimated at 65%.\n2. Mild left atrial enlargement.\n3. Mild tricuspid regurgitation.\n4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension.",
+               "words": [],
+               "cell_boxes": [],
+               "html": "<table><tr><td>DOB: 1966-08-01 04:10:48<br>Patient Location: Outpatient Accession: 1000012</td><td>Check-in #: 1111222<br>Procedure date: 2022-01-29 05:52:57</td><td>Unit #: n/a<br>MRN: 11110001</td></tr><tr><td>Shui Chan<br>333 Anytown Street<br>Anystate,USA 55511</td><td colspan=\"2\">Dictating Physician: Obi Okonkwo<br>Ordering Physician: Cathaoir Mac Griogair</td></tr><tr><td colspan=\"3\">INDICATION: Cardiomegaly. Father had severe aortic stenosis.<br>TECHNIQUE:<br>Echocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.<br>FINDINGS:<br>Comparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.<br>IMPRESSION:<br>1. LV Ejection fraction estimated at 65%.<br>2. Mild left atrial enlargement.<br>3. Mild tricuspid regurgitation.<br>4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension.</td></tr></table>",
+               "markdown": "| DOB: 1966-08-01 04:10:48<br>Patient Location: Outpatient Accession: 1000012                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Check-in #: 1111222<br>Procedure date: 2022-01-29 05:52:57                    | Unit #: n/a<br>MRN: 11110001 |\n| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------- |\n| Shui Chan<br>333 Anytown Street<br>Anystate,USA 55511                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Dictating Physician: Obi Okonkwo<br>Ordering Physician: Cathaoir Mac Griogair | |\n| INDICATION: Cardiomegaly. Father had severe aortic stenosis.<br>TECHNIQUE:<br>Echocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.<br>FINDINGS:<br>Comparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.<br>IMPRESSION:<br>1. LV Ejection fraction estimated at 65%.<br>2. Mild left atrial enlargement.<br>3. Mild tricuspid regurgitation.<br>4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension. | | |\n",
+               "plaintext": "DOB: 1966-08-01 04:10:48\tCheck-in #: 1111222\tUnit #: n/a\nPatient Location: Outpatient Accession: 1000012\tProcedure date: 2022-01-29 05:52:57\tMRN: 11110001\nShui Chan\tDictating Physician: Obi Okonkwo\n333 Anytown Street\tOrdering Physician: Cathaoir Mac Griogair\nAnystate,USA 55511\nINDICATION: Cardiomegaly. Father had severe aortic stenosis.\nTECHNIQUE:\nEchocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.\nFINDINGS:\nComparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.\nIMPRESSION:\n1. LV Ejection fraction estimated at 65%.\n2. Mild left atrial enlargement.\n3. Mild tricuspid regurgitation.\n4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension.",
+               "alignedtext": "DOB: 1966-08-01 04:10:48                           Check-in #: 1111222                    Unit #: n/a\nPatient Location: Outpatient Accession: 1000012    Procedure date: 2022-01-29 05:52:57    MRN: 11110001\n\nShui Chan                                          Dictating Physician: Obi Okonkwo\n333 Anytown Street                                 Ordering Physician: Cathaoir Mac Griogair\nAnystate,USA 55511\n\nINDICATION: Cardiomegaly. Father had severe aortic stenosis.\nTECHNIQUE:\nEchocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.\nFINDINGS:\nComparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.\nIMPRESSION:\n1. LV Ejection fraction estimated at 65%.\n2. Mild left atrial enlargement.\n3. Mild tricuspid regurgitation.\n4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension.",
+               "page_reading_order": null,
+               "doc_reading_order": null
+              },
+              {
+               "label": "table",
+               "bbox": {
+                "coord": [
+                 0.07252,
+                 0.90393,
+                 0.8672,
+                 0.0543
+                ]
+               },
+               "type": "table",
+               "lines": [],
+               "text": "FINAL    STRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy.",
+               "words": [],
+               "cell_boxes": [],
+               "html": "<table><tr><td>FINAL</td><td>STRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy.</td></tr></table>",
+               "markdown": "| FINAL | STRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy. |\n| ----- | ------------------------------------------------------------------------------------------------------ |\n",
+               "plaintext": "FINAL\tSTRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy.",
+               "alignedtext": "FINAL    STRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy.",
+               "page_reading_order": null,
+               "doc_reading_order": null
+              }
+             ],
+             "error_type": null,
+             "error": null,
+             "vlm_failed_blocks": null
+            }
+           ]
+          }
+         },
+         "text": {
+          "summary": "output=text",
+          "value": {
+           "pages": [
+            {
+             "page_number": 1,
+             "text": "City Hospital ECG Report\n\nReport ID: 1000001\nQRS: 78 ms\nQT / QTcBaz: 373 / 434 ms\nPR: 158 ms\nP: 98 ms\nRR / PP: 734 / 731 ms\nP / QRS / T: 79 / -2 / 66 degrees\n\nImpression:\nSinus bradycardia. Otherwise no change from prior ECG.\n\nPatient Name: Shui Chan\nPatient ID: 11110001\nDOB: 1966-08-01 04:10:48\nDate/Time: 2022-03-04 12:25:31\nTechnician: ML\nOrdering MD: Valeria Perrin\nAttending MD: Obi Okonkwo\n\nI aVR V1 V4\nII aVL V2 V5\nIII aVF V3 V6\nV1\nII\nV5\n25mm/s 10mm/mV 150Hz 005D 12SL 250 CID: 1"
+            },
+            {
+             "page_number": 2,
+             "text": "GENERAL HEART HOSPITAL:\n\nCardiac Imaging Laboratory\n100 Main Street\nAnywhere, ST 99999\n(800) 555-5555\n\nDOB: 1966-08-01 04:10:48                           Check-in #: 1111222                    Unit #: n/a\nPatient Location: Outpatient Accession: 1000012    Procedure date: 2022-01-29 05:52:57    MRN: 11110001\n\nShui Chan                                          Dictating Physician: Obi Okonkwo\n333 Anytown Street                                 Ordering Physician: Cathaoir Mac Griogair\nAnystate,USA 55511\n\nINDICATION: Cardiomegaly. Father had severe aortic stenosis.\nTECHNIQUE:\nEchocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.\nFINDINGS:\nComparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.\nIMPRESSION:\n1. LV Ejection fraction estimated at 65%.\n2. Mild left atrial enlargement.\n3. Mild tricuspid regurgitation.\n4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension.\n\nFINAL    STRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy."
+            }
+           ],
+           "text": "City Hospital ECG Report\n\nReport ID: 1000001\nQRS: 78 ms\nQT / QTcBaz: 373 / 434 ms\nPR: 158 ms\nP: 98 ms\nRR / PP: 734 / 731 ms\nP / QRS / T: 79 / -2 / 66 degrees\n\nImpression:\nSinus bradycardia. Otherwise no change from prior ECG.\n\nPatient Name: Shui Chan\nPatient ID: 11110001\nDOB: 1966-08-01 04:10:48\nDate/Time: 2022-03-04 12:25:31\nTechnician: ML\nOrdering MD: Valeria Perrin\nAttending MD: Obi Okonkwo\n\nI aVR V1 V4\nII aVL V2 V5\nIII aVF V3 V6\nV1\nII\nV5\n25mm/s 10mm/mV 150Hz 005D 12SL 250 CID: 1\n\nGENERAL HEART HOSPITAL:\n\nCardiac Imaging Laboratory\n100 Main Street\nAnywhere, ST 99999\n(800) 555-5555\n\nDOB: 1966-08-01 04:10:48                           Check-in #: 1111222                    Unit #: n/a\nPatient Location: Outpatient Accession: 1000012    Procedure date: 2022-01-29 05:52:57    MRN: 11110001\n\nShui Chan                                          Dictating Physician: Obi Okonkwo\n333 Anytown Street                                 Ordering Physician: Cathaoir Mac Griogair\nAnystate,USA 55511\n\nINDICATION: Cardiomegaly. Father had severe aortic stenosis.\nTECHNIQUE:\nEchocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.\nFINDINGS:\nComparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.\nIMPRESSION:\n1. LV Ejection fraction estimated at 65%.\n2. Mild left atrial enlargement.\n3. Mild tricuspid regurgitation.\n4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension.\n\nFINAL    STRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy.",
+           "failed_pages": []
+          }
+         },
+         "markdown": {
+          "summary": "output=markdown",
+          "value": {
+           "pages": [
+            {
+             "page_number": 1,
+             "text": "City Hospital ECG Report\n\nReport ID: 1000001\nQRS: 78 ms\nQT / QTcBaz: 373 / 434 ms\nPR: 158 ms\nP: 98 ms\nRR / PP: 734 / 731 ms\nP / QRS / T: 79 / -2 / 66 degrees\n\nImpression:\nSinus bradycardia. Otherwise no change from prior ECG.\n\nPatient Name: Shui Chan\nPatient ID: 11110001\nDOB: 1966-08-01 04:10:48\nDate/Time: 2022-03-04 12:25:31\nTechnician: ML\nOrdering MD: Valeria Perrin\nAttending MD: Obi Okonkwo\n\nI aVR V1 V4\nII aVL V2 V5\nIII aVF V3 V6\nV1\nII\nV5\n25mm/s 10mm/mV 150Hz 005D 12SL 250 CID: 1"
+            },
+            {
+             "page_number": 2,
+             "text": "GENERAL HEART HOSPITAL:\n\nCardiac Imaging Laboratory\n100 Main Street\nAnywhere, ST 99999\n(800) 555-5555\n\n| DOB: 1966-08-01 04:10:48<br>Patient Location: Outpatient Accession: 1000012                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Check-in #: 1111222<br>Procedure date: 2022-01-29 05:52:57                    | Unit #: n/a<br>MRN: 11110001 |\n| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------- |\n| Shui Chan<br>333 Anytown Street<br>Anystate,USA 55511                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Dictating Physician: Obi Okonkwo<br>Ordering Physician: Cathaoir Mac Griogair | |\n| INDICATION: Cardiomegaly. Father had severe aortic stenosis.<br>TECHNIQUE:<br>Echocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.<br>FINDINGS:<br>Comparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.<br>IMPRESSION:<br>1. LV Ejection fraction estimated at 65%.<br>2. Mild left atrial enlargement.<br>3. Mild tricuspid regurgitation.<br>4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension. | | |\n\n| FINAL | STRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy. |\n| ----- | ------------------------------------------------------------------------------------------------------ |"
+            }
+           ],
+           "text": "City Hospital ECG Report\n\nReport ID: 1000001\nQRS: 78 ms\nQT / QTcBaz: 373 / 434 ms\nPR: 158 ms\nP: 98 ms\nRR / PP: 734 / 731 ms\nP / QRS / T: 79 / -2 / 66 degrees\n\nImpression:\nSinus bradycardia. Otherwise no change from prior ECG.\n\nPatient Name: Shui Chan\nPatient ID: 11110001\nDOB: 1966-08-01 04:10:48\nDate/Time: 2022-03-04 12:25:31\nTechnician: ML\nOrdering MD: Valeria Perrin\nAttending MD: Obi Okonkwo\n\nI aVR V1 V4\nII aVL V2 V5\nIII aVF V3 V6\nV1\nII\nV5\n25mm/s 10mm/mV 150Hz 005D 12SL 250 CID: 1\n\nGENERAL HEART HOSPITAL:\n\nCardiac Imaging Laboratory\n100 Main Street\nAnywhere, ST 99999\n(800) 555-5555\n\n| DOB: 1966-08-01 04:10:48<br>Patient Location: Outpatient Accession: 1000012                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Check-in #: 1111222<br>Procedure date: 2022-01-29 05:52:57                    | Unit #: n/a<br>MRN: 11110001 |\n| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------- |\n| Shui Chan<br>333 Anytown Street<br>Anystate,USA 55511                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Dictating Physician: Obi Okonkwo<br>Ordering Physician: Cathaoir Mac Griogair | |\n| INDICATION: Cardiomegaly. Father had severe aortic stenosis.<br>TECHNIQUE:<br>Echocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.<br>FINDINGS:<br>Comparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.<br>IMPRESSION:<br>1. LV Ejection fraction estimated at 65%.<br>2. Mild left atrial enlargement.<br>3. Mild tricuspid regurgitation.<br>4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension. | | |\n\n| FINAL | STRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy. |\n| ----- | ------------------------------------------------------------------------------------------------------ |",
+           "failed_pages": []
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "An `output` that is not one of json, text, markdown; or the OCR API rejected the document (The OCR API rejected the document: for example an empty file.)",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "output must be one of json, text, markdown"
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "The document is larger than the OCR API's upload limit (500 MB by default).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "415": {
+      "description": "The body is not a PDF, TIFF, PNG or JPEG file (its first bytes are checked, not the content type).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "send one PDF, TIFF, PNG or JPEG document"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "The OCR API could not process the request as sent.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "500": {
+      "description": "The OCR of the document failed.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "OCR failed: <reason>"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "The OCR API inside the endpoint is not ready or is overloaded; retry.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "504": {
+      "description": "The OCR did not finish within the endpoint's time limit (3,500 seconds by default); send long documents asynchronously.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "OCR not finished after 3500 s"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "OcrResult": {
+    "type": "object",
+    "description": "The full result (`output=json`): the document's pages and their layout blocks.",
+    "required": [
+     "pages"
+    ],
+    "properties": {
+     "job_id": {
+      "type": "string"
+     },
+     "filename": {
+      "type": "string"
+     },
+     "total_pages": {
+      "type": "integer"
+     },
+     "failed_pages": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      },
+      "description": "Page numbers (from 1) that could not be read."
+     },
+     "pages": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Page"
+      }
+     }
+    },
+    "additionalProperties": true
+   },
+   "Page": {
+    "type": "object",
+    "description": "One page.",
+    "properties": {
+     "page_number": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "text": {
+      "type": "string",
+      "description": "The page's text: its blocks' text in order."
+     },
+     "text_layout": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Block"
+      },
+      "description": "The page's blocks, mostly top to bottom; use `bbox` where blocks sit side by side."
+     },
+     "error": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Why the page could not be read, for a page in `failed_pages`."
+     },
+     "error_type": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "additionalProperties": true
+   },
+   "Block": {
+    "type": "object",
+    "description": "One layout block of a page.",
+    "properties": {
+     "label": {
+      "type": "string",
+      "description": "What the block is, e.g. `doc_title`, `paragraph_title`, `text`, `table`, `header`, `footer`, `number`, `footnote`."
+     },
+     "type": {
+      "type": "string"
+     },
+     "bbox": {
+      "type": "object",
+      "description": "`coord`: `[left, top, width, height]`, fractions (0-1) of the page's width and height from its top-left corner.",
+      "properties": {
+       "coord": {
+        "type": "array",
+        "items": {
+         "type": "number"
+        },
+        "minItems": 4,
+        "maxItems": 4
+       }
+      }
+     },
+     "text": {
+      "type": "string",
+      "description": "The block's text; lines separated by `\\n`. A table's text is column-aligned."
+     },
+     "markdown": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "A table's Markdown form (tables only)."
+     },
+     "html": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "A table's HTML form (tables only)."
+     }
+    },
+    "additionalProperties": true
+   },
+   "PageTexts": {
+    "type": "object",
+    "description": "Each page's text (`output=text` or `output=markdown`).",
+    "required": [
+     "pages",
+     "text",
+     "failed_pages"
+    ],
+    "properties": {
+     "pages": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "page_number",
+        "text"
+       ],
+       "properties": {
+        "page_number": {
+         "type": "integer",
+         "minimum": 1
+        },
+        "text": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "text": {
+      "type": "string",
+      "description": "All pages' text, joined."
+     },
+     "failed_pages": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     }
+    }
+   },
+   "Error": {
+    "type": "object",
+    "required": [
+     "error"
+    ],
+    "properties": {
+     "error": {
+      "type": "string",
+      "description": "What went wrong."
+     }
+    }
+   },
+   "Health": {
+    "type": "object",
+    "required": [
+     "status"
+    ],
+    "properties": {
+     "status": {
+      "type": "string",
+      "enum": [
+       "healthy",
+       "starting"
+      ]
+     }
+    }
+   },
+   "ExecutionParameters": {
+    "type": "object",
+    "properties": {
+     "MaxConcurrentTransforms": {
+      "type": "integer"
+     },
+     "BatchStrategy": {
+      "type": "string"
+     },
+     "MaxPayloadInMB": {
+      "type": "integer"
+     }
+    }
+   }
+  }
+ }
+}
