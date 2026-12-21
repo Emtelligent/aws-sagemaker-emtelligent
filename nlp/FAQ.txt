@@ -17,8 +17,6 @@ Content types:
 | application/pdf  | one document, as a PDF file                                |
 +------------------+------------------------------------------------------------+
 
-All three content types are accepted on every listing, Core and Extended included.
-
 JSON documents. Each document in the list has:
 - id: your identifier for the document, unique within the request. It is returned with the document's result, so you can match results to inputs. Use an identifier that is not itself patient information, such as a database key.
 - text: the document's text (required).
@@ -67,14 +65,16 @@ Default features (used when a request names none):
 | anatomicsite-relations, experiencer-relations,          |      | yes      | yes      |
 | measurement-relations, qualifier-relations,             |      |          |          |
 | temporality-relations                                   |      |          |          |
+| entity-experiencer, entity-factuality,                  |      |          | yes      |
+| entity-contextual-validity, document-infer-structure    |      |          |          |
 +---------------------------------------------------------+------+----------+----------+
 
-The language-model features of Clinical context (entity-experiencer, entity-factuality, entity-contextual-validity, document-infer-structure) are not defaults: name them to use them. Which features you can use depends on your listing (Core, Extended or Clinical context); a feature outside your listing is refused with HTTP 403. See [processing features](https://docs.emtelligent.com/nlp/guides/submitting-documents).
+Which features you can use depends on your listing (Core, Extended or Clinical context); a feature outside your listing is refused with HTTP 403. See [processing features](https://docs.emtelligent.com/nlp/guides/submitting-documents).
 
 How to send documents:
 - Real-time endpoint (InvokeEndpoint): the documents are the request body. Suits Core and Extended with short documents.
 - Asynchronous endpoint (InvokeEndpointAsync): upload the request body to S3 and pass its location. Recommended for production use and for Clinical context.
-- Batch transform: batch jobs cannot send custom attributes, so put the features in the JSON body, {"features": "snomed-ontology,entity-polarity", "documents": [...]}. Or give one document per line (JSON Lines) with SplitType=Line and AssembleWith=Line, for one result per line; these use the default features.
+- Batch transform: batch jobs cannot send custom attributes, so put the features in the JSON body, {"features": "snomed-ontology,entity-polarity", "documents": [...]}. Or give one request per line (JSON Lines) with SplitType=Line and AssembleWith=Line, for one result per line, in input order: a line that is a single document uses the default features, and a line with features and documents chooses them.
 
 The USAGE.md guide that comes with this listing gives complete AWS CLI commands for each, and getting-started.ipynb runs all three. nlp-sagemaker.openapi.json describes the requests and responses formally (OpenAPI 3.1).
 

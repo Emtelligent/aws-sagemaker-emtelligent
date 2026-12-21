@@ -64,79 +64,69 @@ Endpoints are real-time and asynchronous endpoints.
 | **Extended** | `ml.g6e.xlarge`, `2xlarge`, `4xlarge` | one 48 GB GPU (L40S) | ✓ | ✓ |
 | **Extended** | `ml.g6.xlarge`, `2xlarge`, `4xlarge` | one 24 GB GPU (L4) | ✓ | ✓ |
 | **Extended** | `ml.g5.xlarge`, `2xlarge`, `4xlarge` | one 24 GB GPU (A10G) | ✓ | ✓ |
-| **Clinical context** | `ml.g6e.12xlarge`, `24xlarge` | four 48 GB GPUs (L40S), full build | ✓ | |
-| **Clinical context** | `ml.g6e.48xlarge` | eight 48 GB GPUs (L40S), full build | ✓ | |
-| **Clinical context** | `ml.g6e.xlarge`, `2xlarge`, `4xlarge`, `8xlarge`, `16xlarge` | one 48 GB GPU (L40S), compact build | ✓ | |
-| **Clinical context** | `ml.g5.12xlarge`, `ml.g5.24xlarge` | four 24 GB GPUs (A10G), compact build | ✓ | ✓ |
-| **Clinical context** | `ml.g6.12xlarge`, `ml.g6.24xlarge` | four 24 GB GPUs (L4), compact build | ✓ | ✓ |
-| **Clinical context** | `ml.g5.48xlarge`, `ml.g6.48xlarge` | eight 24 GB GPUs, compact build | | ✓ |
-
-The full and compact builds are described below ("Full and compact
-language-model builds").
+| **Clinical context** | `ml.g7e.2xlarge`, `4xlarge`, `8xlarge` | one 96 GB GPU (RTX PRO 6000) | ✓ | |
+| **Clinical context** | `ml.g7e.12xlarge` | two 96 GB GPUs (RTX PRO 6000) | ✓ | |
+| **Clinical context** | `ml.g6e.xlarge`, `2xlarge`, `4xlarge`, `8xlarge`, `16xlarge` | one 48 GB GPU (L40S) | ✓ | ✓ |
+| **Clinical context** | `ml.g6e.12xlarge`, `24xlarge` | four 48 GB GPUs (L40S) | ✓ | ✓ |
+| **Clinical context** | `ml.g6e.48xlarge` | eight 48 GB GPUs (L40S) | ✓ | ✓ |
+| **Clinical context** | `ml.g5.12xlarge`, `ml.g5.24xlarge` | four 24 GB GPUs (A10G) | ✓ | ✓ |
+| **Clinical context** | `ml.g6.12xlarge`, `ml.g6.24xlarge` | four 24 GB GPUs (L4) | ✓ | ✓ |
+| **Clinical context** | `ml.g5.48xlarge`, `ml.g6.48xlarge` | eight 24 GB GPUs (A10G, L4) | | ✓ |
 
 ### Throughput
 
 Throughput is given in millions of characters of text per hour
 (1 million characters is roughly 100 discharge summaries or 700 radiology
-reports), measured on SageMaker with every feature of the listing requested.
+reports), measured with every feature of the listing requested. Endpoints and
+batch transform jobs process at the same rate once running; a batch job also
+spends a few minutes starting (about 6 for Core and Extended, about 11 for
+Clinical context).
 
 | Listing | Instance | Hardware | Millions of characters per hour |
 |---|---|---|---|
 | **Core** | `ml.m7i.2xlarge` | CPU, 8 vCPUs | ~50 |
-| **Extended** | `ml.g6e.4xlarge` | one 48 GB GPU (L40S) | ~65 |
-| **Extended** | `ml.g6.4xlarge` | one 24 GB GPU (L4) | ~33 |
-| **Extended** | `ml.g5.4xlarge` | one 24 GB GPU (A10G) | ~29 |
-| **Clinical context** | `ml.g6e.12xlarge`, `ml.g6e.24xlarge` | four 48 GB GPUs, full build | ~2.3 |
-| **Clinical context** | `ml.g6e.xlarge`, `2xlarge`, `4xlarge`, `8xlarge`, `16xlarge` | one 48 GB GPU, compact build | ~1.6–1.9 |
-| **Clinical context** | `ml.g5.12xlarge`, `ml.g6.12xlarge` | four 24 GB GPUs, compact build | ~1.1 |
+| **Core** | `ml.m5.2xlarge` | CPU, 8 vCPUs | ~35 |
+| **Core** | `ml.m5.4xlarge` | CPU, 16 vCPUs | ~80 |
+| **Extended** | `ml.g6e.xlarge` / `2xlarge` / `4xlarge` | one 48 GB GPU (L40S) | ~24 / ~48 / ~71 |
+| **Extended** | `ml.g6.xlarge` / `2xlarge` / `4xlarge` | one 24 GB GPU (L4) | ~23 / ~35 / ~37 |
+| **Extended** | `ml.g5.xlarge` / `2xlarge` / `4xlarge` | one 24 GB GPU (A10G) | ~20 / ~31 / ~33 |
+| **Clinical context** | `ml.g7e.2xlarge`, `4xlarge`, `8xlarge` | one 96 GB GPU | ~5.0 |
+| **Clinical context** | `ml.g7e.12xlarge` | two 96 GB GPUs | ~10 |
+| **Clinical context** | `ml.g6e.xlarge` to `16xlarge` | one 48 GB GPU | ~2.0 |
+| **Clinical context** | `ml.g6e.12xlarge`, `ml.g6e.24xlarge` | four 48 GB GPUs | ~8.1 |
+| **Clinical context** | `ml.g6e.48xlarge` | eight 48 GB GPUs | ~16 |
+| **Clinical context** | `ml.g5.12xlarge`, `ml.g5.24xlarge` | four 24 GB GPUs (A10G) | ~1.4 |
+| **Clinical context** | `ml.g6.12xlarge`, `ml.g6.24xlarge` | four 24 GB GPUs (L4) | ~1.5 |
+| **Clinical context** | `ml.g5.48xlarge`, `ml.g6.48xlarge` | eight 24 GB GPUs | ~3.0 |
 
-Instances not in this table were not measured.
+For Clinical context, the GPUs set the rate: larger instances of the same GPU
+add nothing, and more GPUs add proportionally.
 
 For higher Core throughput on a single endpoint, larger instances are
 available through a private offer: contact emtelligent.
 
-Core and Extended were measured on a mix of discharge summaries, CT and
-X-ray reports; Clinical context on discharge summaries. Clinical notes such
-as discharge summaries process somewhat more slowly per character than
+Measured on a mix of discharge summaries, CT and X-ray reports. Clinical notes
+such as discharge summaries process somewhat more slowly per character than
 radiology reports; shorter or less dense documents process faster.
 
 **Keep enough requests in flight.** Throughput is reached with many requests
 processing at once — set `MaxConcurrentInvocationsPerInstance` to 16–32 on an
-asynchronous endpoint (see "Deploying"). Sending several documents per
-request is allowed but gains little once enough requests are in flight.
+asynchronous endpoint (see "Deploying"); on the multi-GPU Clinical context
+instances, 64. Batch transform jobs set this themselves. Sending several
+documents per request is allowed but gains little once enough requests are in
+flight.
 
 GPU capacity for the larger types can be scarce. Use **instance pools** (below)
 to list several types at once.
 
-### Full and compact language-model builds
+### Accuracy of the language-model features
 
-The Clinical context listing carries two builds of its language model and
-chooses between them by the instance it runs on — the **full build** wherever
-it fits, the **compact build** only where the full build does not (one 48 GB
-GPU, or four or more 24 GB GPUs).
-
-The compact build is faster and fits smaller instances, at a **slight loss of
-precision in the language-model features**. Measured against our reference
-model on 25 discharge summaries (about 5,700 experiencer and 5,700 factuality
-labels):
-
-| | Experiencer agreement | Factuality agreement |
-|---|---|---|
-| Full build | 99.0% | 98.5% |
-| Compact build | 98.5% | 98.5% |
-
-The full build's differences from the reference are spread evenly and occur
-on borderline cases. The compact build's are not: it **attributes to the
-patient some findings the reference model attributes to the care provider**
-(66 of about 5,700 labels in this evaluation, against 5 the other way). If
-who a finding belongs to matters for your use, choose an instance that runs
-the full build (`ml.g6e.12xlarge`, `24xlarge` or `48xlarge`). All other features —
-entities, ontology links, negation, relations — are essentially unaffected
-(99.9% or more identical between the builds).
-
-Batch transform jobs for Clinical context run on 24 GB GPUs, so they always
-use the compact build. For the full build, send documents to an asynchronous
-endpoint on one of the full-build instances.
+Measured against our reference model on 25 discharge summaries (about 5,700
+experiencer and 5,700 factuality labels), Clinical context's language-model
+features agree 98.5% on experiencer and 98.5% on factuality. Most differences
+are borderline cases; one is systematic: it **attributes to the patient some
+findings the reference model attributes to the care provider** (66 of about
+5,700 labels, against 5 the other way).
 
 ## Quick start: a real-time endpoint
 
@@ -149,7 +139,8 @@ endpoint (see "Deploying").
 
 You need:
 
-- **The AWS CLI (version 2)**, with credentials that can create SageMaker
+- **The AWS CLI, version 2.34.40 or later** (older versions refuse
+  `InstancePools`), with credentials that can create SageMaker
   models, endpoint configurations and endpoints, and pass the execution role.
 - **A subscription to one of the listings.** After subscribing on AWS
   Marketplace, choose *Continue to configuration* and select your region: the
@@ -159,6 +150,8 @@ You need:
   with: one with the `AmazonSageMakerFullAccess` managed policy will do. For
   asynchronous endpoints and batch transform it also needs to read and write
   the S3 bucket that holds your documents and results.
+- **Service quota** for the instance types you use (Service Quotas, Amazon
+  SageMaker).
 
 Set these once in your shell:
 
@@ -280,7 +273,7 @@ Settings to use:
 |---|---|---|
 | `ContainerStartupHealthCheckTimeoutInSeconds` | `3600` | the Clinical context image is large; the first start includes downloading it (~20 minutes) |
 | `InferenceAmiVersion` (GPU instances) | `al2023-ami-sagemaker-inference-gpu-4-1` | the GPU driver the container needs; without it, GPU instances such as `ml.g5` run an older driver and the container cannot start |
-| `InstancePools` | up to five instance types, with priorities | SageMaker uses the first type it has capacity for |
+| `InstancePools` | up to five instance types, with priorities | SageMaker uses the first type it has capacity for. Needs AWS CLI 2.34.40 or later, or boto3 1.43.1 or later |
 | `MaxConcurrentInvocationsPerInstance` (asynchronous) | `16` to `32` | keeps enough requests processing at once for full throughput |
 
 This example creates an asynchronous endpoint for Extended or Clinical
@@ -312,8 +305,10 @@ aws sagemaker wait endpoint-in-service --region $REGION --endpoint-name $NAME
 ```
 
 For Core, replace `InstancePools` and `InferenceAmiVersion` with
-`"InstanceType": "ml.m7i.2xlarge"`. For the Clinical context full build, list
-`ml.g6e.12xlarge` first. The `wait` command gives up after an hour. If it
+`"InstanceType": "ml.m7i.2xlarge"`. For Clinical context, list the types you
+want in order of preference (see "Throughput"), and set
+`MaxConcurrentInvocationsPerInstance` to 64 on the multi-GPU instances. The
+`wait` command gives up after an hour. If it
 does, run it again, or check the status with
 `aws sagemaker describe-endpoint --region $REGION --endpoint-name $NAME --query EndpointStatus`.
 
@@ -346,8 +341,8 @@ in the custom-attributes header. Without the header, your listing's default
 features apply (below). If you do name features, include at least one ontology
 feature (such as `snomed-ontology`) — otherwise there is no output.
 
-**Default features.** A request that names no features, and every JSON Lines
-batch job, gets these:
+**Default features.** A request that names no features gets these, and so
+does each JSON Lines batch line that is a single document:
 
 | Default feature | Core | Extended | Clinical context |
 |---|:-:|:-:|:-:|
@@ -357,10 +352,10 @@ batch job, gets these:
 | `text` | ✓ | ✓ | ✓ |
 | `entity-measurement-unit` | | ✓ | ✓ |
 | `anatomicsite-relations`, `experiencer-relations`, `measurement-relations`, `qualifier-relations`, `temporality-relations` | | ✓ | ✓ |
+| `entity-experiencer`, `entity-factuality`, `entity-contextual-validity`, `document-infer-structure` | | | ✓ |
 
-The language-model features of Clinical context (`entity-experiencer`,
-`entity-factuality`, `entity-contextual-validity`, `document-infer-structure`)
-are not defaults: name them to use them.
+To skip the language-model features on Clinical context (they take most of the
+processing time), name the features you want instead.
 
 **Ontologies.** On AWS the emtelligent NLP API links to three ontologies:
 `snomed-ontology` (SNOMED CT), `rxnorm-ontology` (RxNorm) and
@@ -436,8 +431,10 @@ the body:
 ```
 
 Or give one document per line (JSON Lines) with `SplitType=Line` and
-`AssembleWith=Line`, for one result per line, in input order; these use the
-default features. Each request in a batch job may take up to one hour.
+`AssembleWith=Line`, for one result per line, in input order. A line may be a
+single document, which uses the default features, or a whole request like the
+one above (`features` and `documents`), to choose the features. Each request
+in a batch job may take up to one hour.
 
 This example runs a Core job over every file under an S3 prefix. It uses a
 model created with `create-model` as in "Deploying", from your Core
@@ -516,11 +513,13 @@ CLI reports it as a `ModelError` that gives the status and this message.
 
 ## Logs and privacy
 
-The container writes its logs to your CloudWatch account. It never logs
+The container writes its logs to Amazon CloudWatch in your account. It never logs
 document text, and replaces the document identifiers you submit with a short
 code that changes at every start, so one document can be followed through a
 log without revealing its identifier.
 
 ## Support
 
-Technical support: support@emtelligent.com · Commercial questions: info@emtelligent.com
+Contact emtelligent support with the endpoint or transform job name and the
+time of the request: support@emtelligent.com for technical support,
+info@emtelligent.com for commercial questions.

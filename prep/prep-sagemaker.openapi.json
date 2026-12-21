@@ -1,0 +1,567 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "emtelligent Prep API on Amazon SageMaker",
+  "version": "2026.12.18-1",
+  "description": "The serving contract of the **emtelligent Prep API** model package on Amazon SageMaker:\nwhat the model container accepts and answers. You do not call these paths\nover HTTP: you call SageMaker (`InvokeEndpointAsync`, or a batch transform job,\nfrom boto3, the AWS CLI or an SDK), and SageMaker passes the request to the\ncontainer. This page describes the payload; this is how each part is sent:\n\n| In this reference | Asynchronous `InvokeEndpointAsync` | Batch transform | Real-time `InvokeEndpoint` |\n| --- | --- | --- | --- |\n| the request body | the S3 object at `InputLocation` | the S3 objects under `TransformInput`'s `S3Uri` | `Body` |\n| the request content type | `ContentType` | `TransformInput.ContentType` | `ContentType` |\n| the `X-Amzn-SageMaker-Custom-Attributes` header | `CustomAttributes` | **not available**: batch transform cannot send it | `CustomAttributes` |\n| the `Accept` header | `Accept` | `TransformOutput.Accept` | `Accept` |\n| the 200 response body | the S3 object at the returned `OutputLocation` | `<input name>.out` under `S3OutputPath` | the response's `Body` |\n\nUse an **asynchronous endpoint**: a bundle takes minutes, and real-time endpoints\nallow only 60 seconds a request. Asynchronous requests and batch transform allow\nup to 60 minutes: send charts of up to about 1,500 pages per request.\n\n**Options by call type.** There are three places for options:\n\n- **Custom attributes** (`key=value`, separated by `;`): `operation`, `output`,\n  `include_pdfs`, and the Prep API's flat parameters (`nosplit`, `sections`,\n  `splitter_version`). Asynchronous and real-time requests only.\n- **`Accept`**: `application/json` asks for the JSON summary instead of the JSON\n  Lines records. Available in every call type, batch transform included.\n- **A JSON request body** (`application/json`): the document base64-encoded, with\n  every option, including the nested ones such as `params.ep_rollup`. Available in\n  every call type, and **the only way to set options in batch transform**: a PDF or\n  TIFF sent as itself in batch transform is processed with the defaults\n  (`operation=split-ocr-ep`, JSON Lines). Base64 makes the body a third larger:\n  batch transform sends up to 4 requests at once, each at most 25 MB, so a\n  bundle in a JSON body can be about 18 MB.\n\n```python\nimport boto3\n\nruntime = boto3.client(\"sagemaker-runtime\")\n\n# asynchronous: the bundle is in S3; the records appear at OutputLocation\nresponse = runtime.invoke_endpoint_async(\n    EndpointName=\"my-prep-endpoint\",\n    InputLocation=\"s3://my-bucket/in/bundle.pdf\",\n    ContentType=\"application/pdf\",\n    CustomAttributes=\"operation=split-ocr-ep\",\n    InvocationTimeoutSeconds=3600,\n)\nprint(response[\"OutputLocation\"])\n```\n"
+ },
+ "paths": {
+  "/ping": {
+   "get": {
+    "operationId": "ping",
+    "summary": "Health check (SageMaker's)",
+    "description": "SageMaker calls this to decide whether the endpoint is in service.",
+    "responses": {
+     "200": {
+      "description": "Ready.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Health"
+        },
+        "example": {
+         "status": "healthy"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "Still starting: the models are loading (about 20 minutes after the endpoint is created).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Health"
+        },
+        "example": {
+         "status": "starting"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/execution-parameters": {
+   "get": {
+    "operationId": "executionParameters",
+    "summary": "Batch transform settings",
+    "description": "Batch transform asks this before a job: one bundle per request, 4 at once, each up to 25 MB (SageMaker limits the two together to 100 MB); use an asynchronous endpoint for larger bundles.",
+    "responses": {
+     "200": {
+      "description": "The settings.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ExecutionParameters"
+        },
+        "example": {
+         "MaxConcurrentTransforms": 4,
+         "BatchStrategy": "SINGLE_RECORD",
+         "MaxPayloadInMB": 25
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/invocations": {
+   "post": {
+    "operationId": "invocations",
+    "summary": "Process a bundle",
+    "description": "Send one bundle (a PDF or TIFF holding several documents) and get back the documents found in it: by default one record per document for the emtelligent NLP API.",
+    "parameters": [
+     {
+      "name": "X-Amzn-SageMaker-Custom-Attributes",
+      "in": "header",
+      "required": false,
+      "description": "Options as `key=value` pairs separated by `;`, values read as JSON where they are JSON (in boto3, `CustomAttributes`; not available in batch transform). Keys: `operation` (`split-ocr-ep`, `split-ocr`, `split`, `ocr`; default `split-ocr-ep`), `output` (`jsonl` or `json`), `include_pdfs` (`true` or `false`), and the Prep API's flat parameters: `nosplit` (`all`, `fast`), `sections` (`true`, `false`), `splitter_version` (`v1`, `v2`, `v3`). Nested parameters (`ep_rollup`) need the JSON request body.",
+      "schema": {
+       "type": "string"
+      },
+      "examples": {
+       "defaults": {
+        "value": "operation=split-ocr-ep"
+       },
+       "summary": {
+        "value": "output=json;include_pdfs=false"
+       },
+       "whole file": {
+        "value": "nosplit=all"
+       }
+      }
+     },
+     {
+      "name": "Accept",
+      "in": "header",
+      "required": false,
+      "description": "`application/json` asks for the JSON summary instead of the records (operations with `ep`); available in every call type.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "application/jsonlines",
+        "application/json"
+       ],
+       "default": "application/jsonlines"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "description": "The bundle itself, or a JSON body with the bundle base64-encoded and every option.",
+     "content": {
+      "application/pdf": {
+       "schema": {
+        "type": "string",
+        "format": "binary",
+        "description": "A PDF file."
+       }
+      },
+      "image/tiff": {
+       "schema": {
+        "type": "string",
+        "format": "binary",
+        "description": "A TIFF file."
+       }
+      },
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/JsonRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The documents found: records (JSON Lines, the default for operations with `ep`) or the JSON summary. A job that partly failed still answers 200 with what it produced; the summary then lists `errors`.",
+      "content": {
+       "application/jsonlines": {
+        "schema": {
+         "$ref": "#/components/schemas/Record"
+        },
+        "description": "One record per line (JSON Lines), one line per document.",
+        "example": "{\"text\": \"City Hospital ECG Report\\nReport ID: 1000001\\nQRS: 78 ms\\nQT / QTcBaz: 373 / 434 ms\\nPR: 158 ms\\nP: 98 ms\\nRR / PP: 734 / 731 ms\\nP / QRS / T: 79 / -2 / 66 degrees\\n\\nImpression:\\nSinus bradycardia. Otherwise no change from prior ECG.\\n\\nPatient Name: Shui Chan\\nPatient ID: 11110001\\nDOB: 1966-08-01 04:10:48\\nDate/Time: 2022-03-04 12:25:31\\nTechnician: ML\\nOrdering MD: Valeria Perrin\\nAttending MD: Obi Okonkwo\", \"pdf\": \"JVBERi0xLjMKJb/3ov4KMyAwIG9iago8PCAvTGlu...(trimmed)\", \"source_document_id\": \"1000001\", \"original_category\": \"Cardiology\", \"institution\": \"City Hospital\", \"subject_id\": \"11110001\", \"chartdate\": \"2022-03-04\", \"author_name\": \"Obi Okonkwo\", \"subject_name\": \"Shui Chan\", \"requestor\": \"Valeria Perrin\", \"document_summary\": \"Page 1: Document/Report/Accession Number: 1000001 | Chart Date: 2022-03-04 12:25:31 | Ordering Physician: Valeria Perrin | Authoring/Attending Physician: Obi Okonkwo | Institution: City Hospital | Patient Metadata: Shui Chan, 11110001 | Report Type: Cardiology ECG Report | Content Summary: An ECG report showing sinus bradycardia. The page is dominated by ECG waveforms (leads I, II, III, V1, V2, V3, V4, V5, V6, aVR, aVL, aVF) and associated measurements for QRS, PR, and P intervals.\", \"category\": \"Cardiology\", \"subcategory\": \"ECG\", \"description\": \"ECG Report\", \"source_document_id_2\": \"0001\", \"id\": \"88dda6d298924cd193f713f85a29eff6-0001\"}\n{\"text\": \"t\\nGENERAL HEART HOSPITAL:\\nCardiac Imaging Laboratory\\n100 Main Street\\nAnywhere, ST 99999\\n(800) 555-5555\\nDOB: 1966-08-01 04:10:48        Check-in #: 1111222           Unit #: n/a\\nPatient Location: Outpatient    Procedure date: 2022-01-29    MRN: 11110001\\nAccession: 1000012              05:52:57\\n\\nShui Chan                       Dictating Physician: Obi Okonkwo\\n333 Anytown Street              Ordering Physician: Cathaoir Mac Griogair\\nAnystate,USA 55511\\n\\nINDICATION: Cardiomegaly. Father had severe aortic stenosis.\\nTECHNIQUE:\\nEchocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.\\nFINDINGS:\\nComparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.\\nIMPRESSION:\\n1. LV Ejection fraction estimated at 65%.\\n2. Mild left atrial enlargement.\\n3. Mild tricuspid regurgitation.\\n4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension.\\nFINAL\\nSTRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy.\", \"pdf\": \"JVBERi0xLjMKJb/3ov4KMyAwIG9iago8PCAvTGlu...(trimmed)\", \"source_document_id\": \"1000012\", \"original_category\": \"Cardiology\", \"institution\": \"General Heart Hospital\", \"subject_id\": \"11110001\", \"chartdate\": \"2022-01-29\", \"author_name\": \"Obi Okonkwo\", \"subject_name\": \"Shui Chan\", \"requestor\": \"Cathaoir Mac Griogair\", \"document_summary\": \"Page 1: Document/Report/Accession Number: 1000012 | Chart Date: 2022-01-29 05:52:57 | Ordering Physician: Cathaoir Mac Griogair | Authoring/Attending Physician: Obi Okonkwo | Institution: General Heart Hospital | Patient Metadata: Shui Chan, 11110001 | Report Type: Cardiology Echocardiogram | Content Summary: Echocardiogram report for cardiomegaly. Findings include left atrial enlargement (4.4 cm), LV ejection fraction estimated at 65%, and mild tricuspid regurgitation. Pulmonary systolic pressure is 42 mmHg.\", \"category\": \"Cardiology\", \"subcategory\": \"Echocardiogram\", \"description\": \"Echocardiogram\", \"source_document_id_2\": \"0002\", \"id\": \"88dda6d298924cd193f713f85a29eff6-0002\"}\n"
+       },
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Summary"
+        },
+        "example": {
+         "job_id": "7c8b200a6eab4d419413b5d215f5075d",
+         "status": "done",
+         "operation": "split-ocr-ep",
+         "documents": [
+          {
+           "id": "bundle/0001",
+           "text": "City Hospital ECG Report\nReport ID: 1000001\nQRS: 78 ms\nQT / QTcBaz: 373 / 434 ms\nPR: 158 ms\nP: 98 ms\nRR / PP: 734 / 731 ms\nP / QRS / T: 79 / -2 / 66 degrees\n\nImpression:\nSinus bradycardia. Otherwise no change from prior ECG.\n\nPatient Name: Shui Chan\nPatient ID: 11110001\nDOB: 1966-08-01 04:10:48\nDate/Time: 2022-03-04 12:25:31\nTechnician: ML\nOrdering MD: Valeria Perrin\nAttending MD: Obi Okonkwo",
+           "emtellipro": {
+            "text": "City Hospital ECG Report\nReport ID: 1000001\nQRS: 78 ms\nQT / QTcBaz: 373 / 434 ms\nPR: 158 ms\nP: 98 ms\nRR / PP: 734 / 731 ms\nP / QRS / T: 79 / -2 / 66 degrees\n\nImpression:\nSinus bradycardia. Otherwise no change from prior ECG.\n\nPatient Name: Shui Chan\nPatient ID: 11110001\nDOB: 1966-08-01 04:10:48\nDate/Time: 2022-03-04 12:25:31\nTechnician: ML\nOrdering MD: Valeria Perrin\nAttending MD: Obi Okonkwo",
+            "source_document_id": "1000001",
+            "original_category": "Cardiology",
+            "institution": "City Hospital",
+            "subject_id": "11110001",
+            "chartdate": "2022-03-04",
+            "author_name": "Obi Okonkwo",
+            "subject_name": "Shui Chan",
+            "requestor": "Valeria Perrin",
+            "document_summary": "Page 1: Document/Report/Accession Number: 1000001 | Chart Date: 2022-03-04 12:25:31 | Ordering Physician: Valeria Perrin | Authoring/Attending Physician: Obi Okonkwo | Institution: City Hospital | Patient Metadata: Shui Chan, 11110001 | Report Type: Cardiology ECG Report | Content Summary: An electrocardiogram (ECG) report showing sinus bradycardia. The page contains multiple lead waveforms (I, II, III, V1-V6, aVR, aVL, aVF) and a brief impression stating no change from prior ECG.",
+            "category": "Cardiology",
+            "subcategory": "ECG",
+            "description": "ECG Report",
+            "source_document_id_2": "0001",
+            "id": "7c8b200a6eab4d419413b5d215f5075d-0001"
+           },
+           "pages": [
+            1
+           ],
+           "metadata": {
+            "document_summary": "Page 1: Document/Report/Accession Number: 1000001 | Chart Date: 2022-03-04 12:25:31 | Ordering Physician: Valeria Perrin | Authoring/Attending Physician: Obi Okonkwo | Institution: City Hospital | Patient Metadata: Shui Chan, 11110001 | Report Type: Cardiology ECG Report | Content Summary: An electrocardiogram (ECG) report showing sinus bradycardia. The page contains multiple lead waveforms (I, II, III, V1-V6, aVR, aVL, aVF) and a brief impression stating no change from prior ECG.",
+            "document_heading": "ECG Report",
+            "document_description": "A cardiology ECG report for patient Shui Chan showing sinus bradycardia, used for cardiac rhythm monitoring and follow-up comparison with prior electrocardiogram waveforms.",
+            "category": "Cardiology",
+            "subcategory": "ECG",
+            "original_category": "Cardiology",
+            "source_document_id": "1000001",
+            "chartdate": "2022-03-04",
+            "requestor": "Valeria Perrin",
+            "author_name": "Obi Okonkwo",
+            "institution": "City Hospital",
+            "subject_id": "11110001",
+            "subject_name": "Shui Chan"
+           }
+          },
+          {
+           "id": "bundle/0002",
+           "text": "t\nGENERAL HEART HOSPITAL:\nCardiac Imaging Laboratory\n100 Main Street\nAnywhere, ST 99999\n(800) 555-5555\nDOB: 1966-08-01 04:10:48        Check-in #: 1111222           Unit #: n/a\nPatient Location: Outpatient    Procedure date: 2022-01-29    MRN: 11110001\nAccession: 1000012              05:52:57\n\nShui Chan                       Dictating Physician: Obi Okonkwo\n333 Anytown Street              Ordering Physician: Cathaoir Mac Griogair\nAnystate,USA 55511\n\nINDICATION: Cardiomegaly. Father had severe aortic stenosis.\nTECHNIQUE:\nEchocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.\nFINDINGS:\nComparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.\nIMPRESSION:\n1. LV Ejection fraction estimated at 65%.\n2. Mild left atrial enlargement.\n3. Mild tricuspid regurgitation.\n4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension.\nFINAL\nSTRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy.",
+           "emtellipro": {
+            "text": "t\nGENERAL HEART HOSPITAL:\nCardiac Imaging Laboratory\n100 Main Street\nAnywhere, ST 99999\n(800) 555-5555\nDOB: 1966-08-01 04:10:48        Check-in #: 1111222           Unit #: n/a\nPatient Location: Outpatient    Procedure date: 2022-01-29    MRN: 11110001\nAccession: 1000012              05:52:57\n\nShui Chan                       Dictating Physician: Obi Okonkwo\n333 Anytown Street              Ordering Physician: Cathaoir Mac Griogair\nAnystate,USA 55511\n\nINDICATION: Cardiomegaly. Father had severe aortic stenosis.\nTECHNIQUE:\nEchocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.\nFINDINGS:\nComparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.\nIMPRESSION:\n1. LV Ejection fraction estimated at 65%.\n2. Mild left atrial enlargement.\n3. Mild tricuspid regurgitation.\n4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension.\nFINAL\nSTRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy.",
+            "source_document_id": "1000012",
+            "original_category": "Cardiology",
+            "institution": "General Heart Hospital",
+            "subject_id": "11110001",
+            "chartdate": "2022-01-29",
+            "author_name": "Obi Okonkwo",
+            "subject_name": "Shui Chan",
+            "requestor": "Cathaoir Mac Griogair",
+            "document_summary": "Page 1: Document/Report/Accession Number: 1000012 | Chart Date: 2022-01-29 05:52:57 | Ordering Physician: Cathaoir Mac Griogair | Authoring/Attending Physician: Obi Okonkwo | Institution: General Heart Hospital | Patient Metadata: Shui Chan, 11110001 | Report Type: Cardiology Echocardiogram | Content Summary: An echocardiogram report for a patient with cardiomegaly. Findings include an LV ejection fraction of 65%, mild left atrial enlargement, and mild tricuspid regurgitation. A follow-up echocardiogram is recommended in 12 months.",
+            "category": "Cardiology",
+            "subcategory": "Echocardiogram",
+            "description": "Echocardiogram",
+            "source_document_id_2": "0002",
+            "id": "7c8b200a6eab4d419413b5d215f5075d-0002"
+           },
+           "pages": [
+            2
+           ],
+           "metadata": {
+            "document_summary": "Page 1: Document/Report/Accession Number: 1000012 | Chart Date: 2022-01-29 05:52:57 | Ordering Physician: Cathaoir Mac Griogair | Authoring/Attending Physician: Obi Okonkwo | Institution: General Heart Hospital | Patient Metadata: Shui Chan, 11110001 | Report Type: Cardiology Echocardiogram | Content Summary: An echocardiogram report for a patient with cardiomegaly. Findings include an LV ejection fraction of 65%, mild left atrial enlargement, and mild tricuspid regurgitation. A follow-up echocardiogram is recommended in 12 months.",
+            "document_heading": "Echocardiogram",
+            "document_description": "Cardiology echocardiogram report of the heart for a patient with cardiomegaly, evaluating ejection fraction and valve function for diagnostic purposes and follow-up planning.",
+            "category": "Cardiology",
+            "subcategory": "Echocardiogram",
+            "original_category": "Cardiology",
+            "source_document_id": "1000012",
+            "chartdate": "2022-01-29",
+            "requestor": "Cathaoir Mac Griogair",
+            "author_name": "Obi Okonkwo",
+            "institution": "General Heart Hospital",
+            "subject_id": "11110001",
+            "subject_name": "Shui Chan"
+           }
+          }
+         ],
+         "emtellipro_jsonl": "{\"text\": \"City Hospital ECG Report\\nReport ID: 1000001\\nQRS: 78 ms\\nQT / QTcBaz: 373 / 434 ms\\nPR: 158 ms\\nP: 98 ms\\nRR / PP: 734 / 731 ms\\nP / QRS / T: 79 / -2 / 66 degrees\\n\\nImpression:\\nSinus bradycardia. Otherwise no change from prior ECG.\\n\\nPatient Name: Shui Chan\\nPatient ID: 11110001\\nDOB: 1966-08-01 04:10:48\\nDate/Time: 2022-03-04 12:25:31\\nTechnician: ML\\nOrdering MD: Valeria Perrin\\nAttending MD: Obi Okonkwo\", \"source_document_id\": \"1000001\", \"original_category\": \"Cardiology\", \"institution\": \"City Hospital\", \"subject_id\": \"11110001\", \"chartdate\": \"2022-03-04\", \"author_name\": \"Obi Okonkwo\", \"subject_name\": \"Shui Chan\", \"requestor\": \"Valeria Perrin\", \"document_summary\": \"Page 1: Document/Report/Accession Number: 1000001 | Chart Date: 2022-03-04 12:25:31 | Ordering Physician: Valeria Perrin | Authoring/Attending Physician: Obi Okonkwo | Institution: City Hospital | Patient Metadata: Shui Chan, 11110001 | Report Type: Cardiology ECG Report | Content Summary: An electrocardiogram (ECG) report showing sinus bradycardia. The page contains multiple lead waveforms (I, II, III, V1-V6, aVR, aVL, aVF) and a brief impression stating no change from prior ECG.\", \"category\": \"Cardiology\", \"subcategory\": \"ECG\", \"description\": \"ECG Report\", \"source_document_id_2\": \"0001\", \"id\": \"7c8b200a6eab4d419413b5d215f5075d-0001\"}\n{\"text\": \"t\\nGENERAL HEART HOSPITAL:\\nCardiac Imaging Laboratory\\n100 Main Street\\nAnywhere, ST 99999\\n(800) 555-5555\\nDOB: 1966-08-01 04:10:48        Check-in #: 1111222           Unit #: n/a\\nPatient Location: Outpatient    Procedure date: 2022-01-29    MRN: 11110001\\nAccession: 1000012              05:52:57\\n\\nShui Chan                       Dictating Physician: Obi Okonkwo\\n333 Anytown Street              Ordering Physician: Cathaoir Mac Griogair\\nAnystate,USA 55511\\n\\nINDICATION: Cardiomegaly. Father had severe aortic stenosis.\\nTECHNIQUE:\\nEchocardiogram was performed including 2-D and M-mode imaging, Doppler analysis continuous wave and pulse echo outflow velocity mapping was all seen in M-mode.\\nFINDINGS:\\nComparison was made to the previous echocardiogram from July 2011. Cardiac chamber dimensions: Left atrial enlargement 4.4 cm. Left ventricle, right ventricle, and right atrium are grossly normal. LV wall thickness and wall motion appeared normal. LV ejection fraction is estimated at 65%. Aortic root and cardiac valves appeared normal. No evidence of pericardial effusion. No evidence of intracardiac mass or thrombus. There is mild tricuspid regurgitation. Calculated pulmonary systolic pressure 42 mmHg.\\nIMPRESSION:\\n1. LV Ejection fraction estimated at 65%.\\n2. Mild left atrial enlargement.\\n3. Mild tricuspid regurgitation.\\n4. Mildly elevated pulmonary systolic pressure. Recommend follow-up echocardiogram in 12 months out of concern for pulmonary arterial hypertension.\\nFINAL\\nSTRICTLY CONFIDENTIAL - Intended for use of designated recipient only. If misdirected, please destroy.\", \"source_document_id\": \"1000012\", \"original_category\": \"Cardiology\", \"institution\": \"General Heart Hospital\", \"subject_id\": \"11110001\", \"chartdate\": \"2022-01-29\", \"author_name\": \"Obi Okonkwo\", \"subject_name\": \"Shui Chan\", \"requestor\": \"Cathaoir Mac Griogair\", \"document_summary\": \"Page 1: Document/Report/Accession Number: 1000012 | Chart Date: 2022-01-29 05:52:57 | Ordering Physician: Cathaoir Mac Griogair | Authoring/Attending Physician: Obi Okonkwo | Institution: General Heart Hospital | Patient Metadata: Shui Chan, 11110001 | Report Type: Cardiology Echocardiogram | Content Summary: An echocardiogram report for a patient with cardiomegaly. Findings include an LV ejection fraction of 65%, mild left atrial enlargement, and mild tricuspid regurgitation. A follow-up echocardiogram is recommended in 12 months.\", \"category\": \"Cardiology\", \"subcategory\": \"Echocardiogram\", \"description\": \"Echocardiogram\", \"source_document_id_2\": \"0002\", \"id\": \"7c8b200a6eab4d419413b5d215f5075d-0002\"}\n"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "A request the endpoint cannot use: a JSON body without a base64 `document`, a document that is not a PDF or TIFF, an unknown `operation` or `output`, or a parameter the Prep API rejects.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "output must be \"jsonl\" or \"json\""
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "The upload is larger than the endpoint's limit (2,048 MB by default).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "the upload is larger than PREP_MAX_UPLOAD_MB (2048 MB)"
+        }
+       }
+      }
+     },
+     "415": {
+      "description": "Not `application/pdf`, `image/tiff` or `application/json`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "send the document as application/pdf or image/tiff, or as JSON (application/json)"
+        }
+       }
+      }
+     },
+     "500": {
+      "description": "Processing failed and produced no documents; the summary lists `errors`. Also when the Prep API inside the endpoint fails to accept the job.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "oneOf": [
+          {
+           "$ref": "#/components/schemas/Summary"
+          },
+          {
+           "$ref": "#/components/schemas/Error"
+          }
+         ]
+        }
+       }
+      }
+     },
+     "504": {
+      "description": "Not finished within the time limit (3,500 seconds by default); the work was cancelled. Split very large files.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "job_id": "7f970dde21404de98b1e03f23c81a86d",
+         "error": "job 7f970dde21404de98b1e03f23c81a86d not finished after 3500 s; cancelled"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "Params": {
+    "type": "object",
+    "description": "The Prep API's parameters, as in its submit request.",
+    "properties": {
+     "nosplit": {
+      "type": "string",
+      "enum": [
+       "all",
+       "fast"
+      ],
+      "description": "Don't split: treat the whole file as one document, typed and described from all its pages (`all`) or from its first five (`fast`)."
+     },
+     "sections": {
+      "type": "boolean",
+      "description": "Also split documents into their sections."
+     },
+     "splitter_version": {
+      "type": "string",
+      "enum": [
+       "v1",
+       "v2",
+       "v3"
+      ],
+      "description": "The splitting method; the current default when omitted."
+     },
+     "ep_rollup": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Values to set on every record of the bundle (e.g. `subject_id`, `subject_dob`, `subject_gender`) in place of what is found in the documents; `text`, `pdf`, `id` and `document_summary` cannot be set."
+     }
+    },
+    "additionalProperties": true
+   },
+   "JsonRequest": {
+    "type": "object",
+    "description": "The document and every option in one JSON body.",
+    "required": [
+     "document"
+    ],
+    "properties": {
+     "document": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "description": "The bundle (PDF or TIFF), base64-encoded."
+     },
+     "filename": {
+      "type": "string",
+      "description": "The bundle's name, for the logs and outputs."
+     },
+     "operation": {
+      "type": "string",
+      "enum": [
+       "split-ocr-ep",
+       "split-ocr",
+       "split",
+       "ocr"
+      ],
+      "default": "split-ocr-ep",
+      "description": "The steps: split the bundle into documents, read their text (OCR), build the records for the emtelligent NLP API (`ep`). `ocr` reads the file as one document without splitting."
+     },
+     "output": {
+      "type": "string",
+      "enum": [
+       "jsonl",
+       "json"
+      ],
+      "default": "jsonl",
+      "description": "`jsonl`: one record per document, for the emtelligent NLP API (operations with `ep`); `json`: the JSON summary. Operations without `ep` always answer with the summary."
+     },
+     "include_pdfs": {
+      "type": "boolean",
+      "description": "Include each document's PDF in the JSON summary (records always carry it)."
+     },
+     "params": {
+      "$ref": "#/components/schemas/Params"
+     }
+    }
+   },
+   "Record": {
+    "type": "object",
+    "description": "One document of the bundle, as a record for the emtelligent NLP API.",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "`<request id>-<NNNN>`, unique per document."
+     },
+     "source_document_id_2": {
+      "type": "string",
+      "description": "The document's position in the bundle."
+     },
+     "category": {
+      "type": "string"
+     },
+     "subcategory": {
+      "type": "string"
+     },
+     "original_category": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string",
+      "description": "A short title."
+     },
+     "chartdate": {
+      "type": "string",
+      "description": "The document's date, `YYYY-MM-DD`."
+     },
+     "institution": {
+      "type": "string"
+     },
+     "author_name": {
+      "type": "string"
+     },
+     "requestor": {
+      "type": "string"
+     },
+     "subject_name": {
+      "type": "string"
+     },
+     "subject_id": {
+      "type": "string"
+     },
+     "source_document_id": {
+      "type": "string"
+     },
+     "document_summary": {
+      "type": "string"
+     },
+     "text": {
+      "type": "string",
+      "description": "The document's text."
+     },
+     "pdf": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "description": "The document's pages as a PDF."
+     }
+    },
+    "additionalProperties": true
+   },
+   "Summary": {
+    "type": "object",
+    "description": "The JSON summary: the job and the documents found.",
+    "properties": {
+     "job_id": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "description": "`done`, or the end states of the job's parts joined by `-` when something failed (e.g. `done-failed`)."
+     },
+     "operation": {
+      "type": "string",
+      "enum": [
+       "split-ocr-ep",
+       "split-ocr",
+       "split",
+       "ocr"
+      ]
+     },
+     "documents": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "id": {
+         "type": "string"
+        },
+        "pages": {
+         "type": "array",
+         "items": {
+          "type": "integer"
+         },
+         "description": "The bundle's page numbers in this document."
+        },
+        "metadata": {
+         "type": "object",
+         "additionalProperties": true
+        },
+        "text": {
+         "type": "string"
+        },
+        "emtellipro": {
+         "$ref": "#/components/schemas/Record"
+        },
+        "pdf": {
+         "type": "string",
+         "contentEncoding": "base64"
+        }
+       },
+       "additionalProperties": true
+      }
+     },
+     "emtellipro_jsonl": {
+      "type": "string",
+      "description": "For operations with `ep`: the documents' records again, as JSON Lines (one line per document, without PDFs)."
+     },
+     "errors": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "What failed, when part of the job did."
+     }
+    },
+    "additionalProperties": true
+   },
+   "Error": {
+    "type": "object",
+    "required": [
+     "error"
+    ],
+    "properties": {
+     "error": {
+      "type": "string"
+     },
+     "job_id": {
+      "type": "string",
+      "description": "Present when the job had started."
+     }
+    }
+   },
+   "ExecutionParameters": {
+    "type": "object",
+    "properties": {
+     "MaxConcurrentTransforms": {
+      "type": "integer"
+     },
+     "BatchStrategy": {
+      "type": "string"
+     },
+     "MaxPayloadInMB": {
+      "type": "integer"
+     }
+    }
+   },
+   "Health": {
+    "type": "object",
+    "required": [
+     "status"
+    ],
+    "properties": {
+     "status": {
+      "type": "string",
+      "enum": [
+       "healthy",
+       "starting"
+      ]
+     }
+    }
+   }
+  }
+ }
+}
